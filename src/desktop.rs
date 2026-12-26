@@ -10,6 +10,9 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+const CONTROL_L: Keysym = 0xffe3;
+const V_KEYSYM: Keysym = b'v' as Keysym;
+
 pub const SHORTCUTS: [&str; 3] = ["Ctrl+Alt+V", "Ctrl+Alt+B", "Ctrl+Alt+Z"];
 
 #[derive(Clone, Copy)]
@@ -95,12 +98,12 @@ impl Desktop {
                 .ok_or_else(|| anyhow::anyhow!("缺少快捷键"))?;
             Ok(min + index as u8)
         };
-        let v = lookup(0x76)?;
-        let ctrl = lookup(0xffe3)?;
+        let v = lookup(V_KEYSYM)?;
+        let ctrl = lookup(CONTROL_L)?;
         let key = lookup(match binding {
             "Ctrl+Alt+B" => 0x62,
             "Ctrl+Alt+Z" => 0x7a,
-            "Ctrl+Alt+V" => 0x76,
+            "Ctrl+Alt+V" => V_KEYSYM,
             _ => anyhow::bail!("不支持的快捷键"),
         })?;
         if self.accepts(key) {
@@ -379,6 +382,22 @@ impl Desktop {
         c.grab_server()?.check()?;
         let result = (|| -> Result<()> {
             ensure!(c.get_input_focus()?.reply()?.focus == target, "目标已改变");
+            // A saved physical keycode can now mean Cut or a plain letter.
+            // Check the live core mapping under the same grab as the key events.
+            let ctrl_map = c.get_keyboard_mapping(ctrl, 1)?;
+            let v_map = c.get_keyboard_mapping(v, 1)?;
+            let modifiers = c.get_modifier_mapping()?.reply()?;
+            let stride = usize::from(modifiers.keycodes_per_modifier());
+            // X11 modifier order is Shift, Lock, Control, Mod1 through Mod5.
+            ensure!(
+                ctrl_map.reply()?.keysyms.first() == Some(&CONTROL_L)
+                    && v_map.reply()?.keysyms.first() == Some(&V_KEYSYM)
+                    && modifiers.keycodes[2 * stride..3 * stride].contains(&ctrl)
+                    && !modifiers.keycodes[..2 * stride].contains(&ctrl)
+                    && !modifiers.keycodes[3 * stride..].contains(&ctrl)
+                    && !modifiers.keycodes.contains(&v),
+                "键位映射已改变，请手动粘贴"
+            );
             let mask = c.query_pointer(self.root)?.reply()?.mask;
             ensure!(u16::from(mask) & 0xed == 0, "请先松开组合键");
             // Pointer masks only cover modifiers. A held V would otherwise

@@ -81,6 +81,44 @@ with tempfile.TemporaryDirectory() as tmp:
         with sqlite3.connect(path) as db:
             db.execute("INSERT INTO settings VALUES('paste','on')")
             db.execute("INSERT INTO settings VALUES('edge','右侧')")
+        # A keyboard remap after startup must not turn Ctrl+V into Ctrl+X.
+        # Observe raw target events on this disposable Xvfb, then restore V.
+        observer = d.create_resource_object("window", target)
+        v = d.keysym_to_keycode(ord("v"))
+        ctrl = d.keysym_to_keycode(XK.XK_Control_L)
+        for kind in ("V", "Control"):
+            summon()
+            observer.change_attributes(event_mask=X.KeyPressMask)
+            original = d.get_keyboard_mapping(v, 1)
+            modifiers = d.get_modifier_mapping()
+            try:
+                if kind == "V":
+                    d.change_keyboard_mapping(v, [[ord("x"), ord("X")]])
+                else:
+                    changed = [list(row) for row in modifiers]
+                    changed[X.ControlMapIndex].remove(ctrl)
+                    status = d.set_modifier_mapping(changed)
+                    assert status == X.MappingSuccess
+                d.sync()
+                keys("Return")
+                assert focus() == target and not entry.get()
+                assert root.clipboard_get() == "Zhifan 知返"
+                received = []
+                while d.pending_events():
+                    event = d.next_event()
+                    if event.type == X.KeyPress:
+                        received.append(event.detail)
+                assert not received, received
+            finally:
+                if kind == "V":
+                    d.change_keyboard_mapping(v, original)
+                else:
+                    status = d.set_modifier_mapping(modifiers)
+                    assert status == X.MappingSuccess
+                observer.change_attributes(event_mask=0)
+                d.sync()
+                pump()
+            print(f"Changed {kind} mapping cancels injection and restores focus")
         # A modifier-only check misses a held wake letter. Do not inject
         # Ctrl+V over it or synthesize a release for the user's physical V.
         for letter in dict.fromkeys((binding, "v")):
