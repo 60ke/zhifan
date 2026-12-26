@@ -81,6 +81,8 @@ enum Command {
     Grant(Term),
     Mcp(bool),
     CopyMcp(crate::mcp::ConfigFormat),
+    CopyBuild,
+    SelfTest,
     Archive(ArchiveAction),
     ToggleCaption,
     RetryImage(i64),
@@ -487,6 +489,12 @@ impl Panel {
                 Self::position_native(w, &initial);
             });
         }
+        cx.subscribe_in(&model, w, |p, _, _: &self_test::Changed, _, cx| {
+            if p.settings {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe_in(&model, w, |p, _, _: &DayChanged, w, cx| {
             if p.criteria.rolling() {
                 // Do not retarget a queued copy to the new day's first row.
@@ -1749,7 +1757,7 @@ impl Panel {
         // The history window can change the wake/paste policy while the
         // hidden dock still owns a delayed paste. Revoke it before writing.
         if self.history
-            && matches!(a, Settings | Set(..) | CopyMcp(_))
+            && matches!(a, Settings | Set(..) | CopyMcp(_) | CopyBuild)
             && let Some(dock) = model.read(cx).windows[0]
                 .as_ref()
                 .and_then(|(_, weak)| weak.upgrade())
@@ -1974,6 +1982,15 @@ impl Panel {
             }
             Section(tab) => {
                 self.section = tab;
+                return Ok(());
+            }
+            SelfTest => {
+                self.model.update(cx, self_test::start);
+                return Ok(());
+            }
+            CopyBuild => {
+                self.finish_copy(Content::Text(build_info()), false, w, cx)?;
+                self.message = settings::BUILD_COPIED.into();
                 return Ok(());
             }
             CopyMcp(format) => {

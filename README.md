@@ -395,6 +395,10 @@ Debian 开发包版本采用 `0.1.0~dev.<构建时间>+git<提交前12位>`。�
 
 ### 离线自检
 
+在[设置 → 关于知返](design/runtime-about.png)查看当前进程的版本。窄窗口请打开「数据」页并滚动到底部。「复制版本」只复制与 `zhifan --build-info` 相同的版本信息。Debian 开发包会显示构建时间戳和提交标识。升级后如果这里仍显示旧版本，请退出托盘中的知返并重新启动。
+
+点击「离线自检」在后台运行检查。快捷面板和历史窗口共享本次运行的检查结果。自检不会覆盖剪贴板，失败时可以查看原因并重试。
+
 运行 `zhifan --self-test`，Windows 用 `.\zhifan.exe --self-test`，macOS 可用 `/Applications/知返.app/Contents/MacOS/zhifan --self-test`。程序在临时目录创建测试库，写入带标签的中文文本和内置 B0 图标，校验备份、恢复、重复导入、收藏搜索及图片回读，并检查共享设置和授权未随备份恢复。成功时输出 `zhifan self-test OK`，失败时返回非零退出码。
 
 自检无需联网或打开图形桌面，不读取个人历史或系统剪贴板。它需要可写的系统临时目录。窗口、快捷键、托盘及直接粘贴仍需在对应桌面环境中验证。
@@ -561,6 +565,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/about.py target/debug/zhifan
 # Python 3.11+
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/mcp_settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan

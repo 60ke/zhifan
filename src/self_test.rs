@@ -1,7 +1,37 @@
 //! Exercise the packaged executable without a display or the user's database.
 use anyhow::{Context, Result, ensure};
+use gpui::AppContext;
 use rusqlite::Connection;
 use zhifan::{History, archive, sharing::Term};
+
+pub enum State {
+    Idle,
+    Running,
+    Passed,
+    Failed(String),
+}
+
+pub struct Changed;
+impl gpui::EventEmitter<Changed> for super::Model {}
+
+pub fn start(model: &mut super::Model, cx: &mut gpui::Context<super::Model>) {
+    if matches!(model.check, State::Running) {
+        return;
+    }
+    model.check = State::Running;
+    cx.emit(Changed);
+    cx.spawn(async move |weak, cx| {
+        let result = cx.background_spawn(async { run() }).await;
+        let _ = weak.update(cx, |model, cx| {
+            model.check = match result {
+                Ok(()) => State::Passed,
+                Err(error) => State::Failed(format!("自检失败 · {error}")),
+            };
+            cx.emit(Changed);
+        });
+    })
+    .detach();
+}
 
 pub fn run() -> Result<()> {
     let dir = tempfile::Builder::new()

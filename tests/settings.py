@@ -81,6 +81,8 @@ def check(path):
         key("Control_L", "Tab")
         key("Control_L", "Tab")
         key("Shift_L", "Tab")
+        key("Shift_L", "Tab")  # copy version
+        key("Shift_L", "Tab")
         key("Return")  # clear unfavorited
         key("Tab")
         key("Return")  # cancel

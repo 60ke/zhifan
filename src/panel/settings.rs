@@ -4,6 +4,7 @@ use std::{
     rc::Rc,
 };
 
+pub(super) const BUILD_COPIED: &str = "版本已复制";
 pub(super) const MCP_COPIED: &str = "配置已复制";
 
 actions!(zhifan_settings, [NextControl, PreviousControl]);
@@ -427,7 +428,7 @@ impl Panel {
                 .when(!narrow, |s| s.child(help(&m.recording.label())))
                 .child(btn(if narrow { "退出" } else { "退出知返" }, Quit).text_color(rgb(muted))),
         );
-        if !msg.is_empty() && msg != MCP_COPIED {
+        if !msg.is_empty() && !matches!(msg, MCP_COPIED | BUILD_COPIED) {
             root = root.child(help(msg).text_color(rgb(accent)))
         }
         let mut page = div()
@@ -638,6 +639,43 @@ impl Panel {
                 ))
                 .child(row().child(btn("清空未收藏", Cleanup("clear")).text_color(rgb(danger))))
         };
+        let about = || {
+            use self_test::State;
+            let status = match &m.check {
+                State::Idle => help("仅使用临时数据，不读取个人历史或剪贴板。"),
+                State::Running => help("正在检查搜索、图片和备份恢复…"),
+                State::Passed => {
+                    help("自检通过 · 搜索、图片、备份恢复和共享隔离正常").text_color(rgb(accent))
+                }
+                State::Failed(reason) => help(reason).text_color(rgb(danger)),
+            };
+            group("关于知返")
+                .when(wide, |s| s.p_3().gap_1())
+                .child(help(&build_info()))
+                .child(status)
+                .child(
+                    row()
+                        .child(
+                            link(
+                                if msg == BUILD_COPIED {
+                                    "版本已复制"
+                                } else {
+                                    "复制版本"
+                                },
+                                CopyBuild,
+                            )
+                            .w(px(92.)),
+                        )
+                        .child(link(
+                            if matches!(m.check, State::Running) {
+                                "自检中…"
+                            } else {
+                                "离线自检"
+                            },
+                            SelfTest,
+                        )),
+                )
+        };
         let sharing = || {
             let on = db.setting("mcp").as_deref() == Some("on");
             group("MCP 共享")
@@ -656,14 +694,19 @@ impl Panel {
                     .flex()
                     .gap_4()
                     .items_start()
-                    .child(column().child(appearance()).child(storage()))
+                    .child(column().child(appearance()).child(storage()).child(about()))
                     .child(column().child(recording()).child(sharing())),
             );
         } else {
             page = page.child(match self.section {
                 Appearance => appearance(),
                 Recording => recording(),
-                Storage => storage(),
+                Storage => div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(storage())
+                    .child(about()),
                 Sharing => sharing(),
             });
         }

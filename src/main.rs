@@ -74,6 +74,7 @@ struct Model {
     last: Option<Content>,
     icon: Arc<Image>,
     status: String,
+    check: self_test::State,
 }
 impl Model {
     // Compare PRAGMA data_version only on the connection that produced it.
@@ -409,6 +410,14 @@ const HELP: &str = "知返 · Zhifan
 
 导出文件含明文剪贴板内容，请妥善保管。";
 
+fn build_info() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match option_env!("ZHIFAN_DEB_VERSION") {
+        Some(deb) => format!("zhifan {version} (deb {deb})"),
+        None => format!("zhifan {version}"),
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let option = args.next();
@@ -451,11 +460,7 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--build-info" => {
-                let version = env!("CARGO_PKG_VERSION");
-                match option_env!("ZHIFAN_DEB_VERSION") {
-                    Some(deb) => println!("zhifan {version} (deb {deb})"),
-                    None => println!("zhifan {version}"),
-                }
+                println!("{}", build_info());
                 return Ok(());
             }
             "--mcp" => return mcp::run(),
@@ -554,6 +559,7 @@ fn main() -> anyhow::Result<()> {
                 recording: Session::Paused,
                 last: None,
                 status: String::new(),
+                check: self_test::State::Idle,
                 icon: Arc::new(Image::from_bytes(
                     ImageFormat::Png,
                     include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")).to_vec(),
