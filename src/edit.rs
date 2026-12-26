@@ -1,7 +1,8 @@
 //! Optimistic editing across the dock, history window and other SQLite writers.
-use super::{History, normalize};
+use super::{History, deletion::Review, normalize};
 use anyhow::{Result, ensure};
 use rusqlite::{Transaction, TransactionBehavior};
+use std::collections::HashSet;
 
 #[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
@@ -93,11 +94,23 @@ impl History {
         Ok(id)
     }
 
+    pub fn review_deletion(&self, old: &Snapshot) -> Result<Review> {
+        let tx = self.0.unchecked_transaction()?;
+        let review = Review::read(&tx, &HashSet::from([old.id]))?;
+        tx.commit()?;
+        Ok(review)
+    }
+
     pub fn delete_snapshot(&self, old: &Snapshot) -> Result<()> {
+        self.confirm_deletion(old, self.review_deletion(old)?)
+    }
+
+    pub fn confirm_deletion(&self, old: &Snapshot, review: Review) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
         let mut current = self.begin_edit(old.id)?;
         current.revision = old.revision.clone();
         ensure!(*old == current, "记录已变化，请重新打开后确认删除");
+        review.verify(&tx, &HashSet::from([old.id]))?;
         self.delete_row(old.id)?;
         tx.commit()?;
         Ok(())

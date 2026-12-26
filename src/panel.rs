@@ -54,11 +54,11 @@ enum Command {
     Filter(Kind),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Prompt {
     Protect,
     Discard,
-    Delete,
+    Delete(zhifan::deletion::Review),
 }
 
 struct Editor {
@@ -959,12 +959,11 @@ impl Panel {
                 let Some(editor) = &mut self.editing else {
                     return Ok(());
                 };
-                if editor.prompt != Some(Prompt::Delete) {
-                    editor.prompt = Some(Prompt::Delete);
+                let Some(Prompt::Delete(review)) = editor.prompt.take() else {
+                    editor.prompt = Some(Prompt::Delete(db.review_deletion(&editor.original)?));
                     return Ok(());
-                }
-                editor.prompt = None;
-                db.delete_snapshot(&editor.original)?;
+                };
+                db.confirm_deletion(&editor.original, review)?;
                 self.editing = None;
                 self.message = "已删除".into();
             }
@@ -1172,6 +1171,10 @@ impl Panel {
         let Some(editor) = &mut self.editing else {
             return;
         };
+        if matches!(editor.prompt, Some(Prompt::Delete(_))) {
+            editor.prompt = None;
+            cx.notify();
+        }
         if !editor.protected {
             return;
         }
@@ -1311,6 +1314,11 @@ impl Panel {
 }
 
 use Command::*;
+
+fn danger_color(theme: usize) -> u32 {
+    if theme == 0 { 0xb92740 } else { 0xffaabb }
+}
+
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.hidden {
@@ -1665,15 +1673,21 @@ impl Render for Panel {
             let page =
                 match self.selection.mode {
                     Mode::Saving => page.child(format!("正在处理 {count} 条记录…")),
-                    Mode::Confirm => page
-                        .child(format!("永久删除选中的 {count} 条记录？"))
-                        .child("包括选中的收藏和图片。删除后无法撤销。")
-                        .child(
-                            line().child(btn("取消", Manage(Bulk::Cancel))).child(
-                                btn("确认永久删除", Manage(Bulk::Apply(Change::Delete)))
-                                    .text_color(rgb(0xe04248)),
-                            ),
-                        ),
+                    Mode::Confirm => {
+                        if let Some(plan) = &self.selection.review {
+                            page.child(format!("永久删除选中的 {count} 条记录？此操作无法撤销。"))
+                                .child(plan.summary())
+                                .child(
+                                    line().child(btn("取消", Manage(Bulk::Cancel))).child(
+                                        btn("确认永久删除", Manage(Bulk::Apply(Change::Delete)))
+                                            .text_color(rgb(danger_color(theme))),
+                                    ),
+                                )
+                        } else {
+                            page.child(format!("正在核对 {count} 条记录…"))
+                                .child(line().child(btn("取消", Manage(Bulk::Cancel))))
+                        }
+                    }
                     _ => page
                         .child(line().child(format!("整理 {count} 条记录的标签")).child(
                             btn("已有标签", Pick(picker::Action::Open)).text_color(rgb(accent)),
@@ -1737,23 +1751,23 @@ impl Render for Panel {
                 .child(self.settings_view(btn, palette, msg, w, cx));
         }
         if let Some(editor) = &self.editing {
-            let actions = match editor.prompt {
+            let actions = match &editor.prompt {
                 Some(Prompt::Protect) => line()
                     .child(btn("取消", Back))
                     .child(btn("确认开启", Protect).text_color(rgb(accent))),
                 Some(Prompt::Discard) => line()
                     .child(btn("继续编辑", Back))
                     .child(btn("保存", Save(false)).text_color(rgb(accent)))
-                    .child(btn("放弃修改", Discard).text_color(rgb(0xe04248))),
-                Some(Prompt::Delete) => line()
+                    .child(btn("放弃修改", Discard).text_color(rgb(danger_color(theme)))),
+                Some(Prompt::Delete(_)) => line()
                     .child(btn("继续编辑", Back))
-                    .child(btn("确认永久删除", Remove).text_color(rgb(0xe04248)))
+                    .child(btn("确认永久删除", Remove).text_color(rgb(danger_color(theme))))
                     .child("同时丢弃草稿"),
                 None => line()
                     .child(btn("取消", Back))
                     .child(btn("保存", Save(false)).text_color(rgb(accent)))
                     .child(btn("另存为新记录", Save(true)))
-                    .child(btn("删除", Remove).text_color(rgb(0xe04248)))
+                    .child(btn("删除", Remove).text_color(rgb(danger_color(theme))))
                     .child(btn(
                         if editor.protected {
                             "停止并清除暂存"
@@ -1783,6 +1797,8 @@ impl Render for Panel {
                                 }))
                                 .child(if !self.message.is_empty() {
                                     self.message.clone()
+                                } else if let Some(Prompt::Delete(review)) = &editor.prompt {
+                                    review.summary()
                                 } else if editor.prompt == Some(Prompt::Discard) {
                                     "有未保存的修改，按 Esc 继续编辑".into()
                                 } else if editor.prompt == Some(Prompt::Protect) {
@@ -2020,7 +2036,9 @@ impl Render for Panel {
                         Manage(Bulk::Apply(Change::Favorite(false))),
                     ))
                     .child(btn("撤销共享", Manage(Bulk::Apply(Change::Revoke))))
-                    .child(btn("删除", Manage(Bulk::AskDelete)).text_color(rgb(0xe04248))),
+                    .child(
+                        btn("删除", Manage(Bulk::AskDelete)).text_color(rgb(danger_color(theme))),
+                    ),
             );
         } else if self.history {
             root = root.child(

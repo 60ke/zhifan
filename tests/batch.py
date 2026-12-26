@@ -124,6 +124,17 @@ def check(path):
     print("Mouse locate and return from filtered history OK")
     key("Control_L", "a")
     key("Delete")
+    time.sleep(0.45)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE clips SET body='revised' WHERE id=2")
+    click(history, 449, 450)
+    time.sleep(0.55)
+    assert len(rows()) == 3
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT body FROM clips WHERE id=2").fetchone() == ("revised",)
+    print("Concurrent content edit stopped the entire deletion")
+    key("Delete")
+    time.sleep(0.45)
     with sqlite3.connect(path) as db:
         db.execute("INSERT INTO clips(body,tags) VALUES('new','ux')")
     time.sleep(1.3)

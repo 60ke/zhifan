@@ -4,7 +4,7 @@
 
 ## 历史窗口实测
 
-[雾白双栏设置](runtime-settings.png) · [夜航紧凑设置](runtime-settings-compact.png) · [浮岛侧栏键盘焦点](runtime-settings-keys.png) · [旧版双窗口停靠设置](runtime-dock.png) · [单行列表](runtime-history.png) · [正文与标签高亮](runtime-matches.png) · [浏览标签](runtime-tags.png) · [多选整理](runtime-selection.png) · [MCP 全文确认与限时共享](runtime-share.png)
+[雾白双栏设置](runtime-settings.png) · [夜航紧凑设置](runtime-settings-compact.png) · [浮岛侧栏键盘焦点](runtime-settings-keys.png) · [旧版双窗口停靠设置](runtime-dock.png) · [单行列表](runtime-history.png) · [正文与标签高亮](runtime-matches.png) · [浏览标签](runtime-tags.png) · [多选整理](runtime-selection.png) · [删除前核对](runtime-delete-review.png) · [MCP 全文确认与限时共享](runtime-share.png)
 
 [筛选结果](runtime-results.png)中的第 3 条记录位于[完整历史](runtime-location.png)的第 10 条。[底部紧凑面板](runtime-compact-search.png)同样支持定位与预览。三张图均来自 Linux X11 实测，使用示例数据。
 

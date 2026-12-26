@@ -1,7 +1,7 @@
 use super::{Command, Panel};
 use gpui::{AppContext, Context, Window};
 use std::collections::HashSet;
-use zhifan::batch::Change;
+use zhifan::{batch::Change, deletion::Review};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -28,9 +28,16 @@ pub(super) struct Selection {
     pub mode: Mode,
     pub ids: HashSet<i64>,
     anchor: Option<i64>,
+    preparing: Option<gpui::Task<()>>,
+    pub review: Option<Review>,
 }
 
 impl Selection {
+    fn cancel_review(&mut self) {
+        self.preparing = None;
+        self.review = None;
+        self.mode = Mode::Picking;
+    }
     pub fn reset(&mut self) {
         if self.mode != Mode::Saving {
             *self = Self::default();
@@ -49,7 +56,7 @@ impl Selection {
             .collect();
         if self.ids.len() != old {
             self.anchor = None;
-            self.mode = Mode::Picking;
+            self.cancel_review();
         }
     }
     fn toggle(&mut self, visible: &[i64], id: i64, range: bool) {
@@ -82,7 +89,7 @@ impl Panel {
         match action {
             Start => self.selection.mode = Mode::Picking,
             Cancel => match self.selection.mode {
-                Mode::Tags | Mode::Confirm => self.selection.mode = Mode::Picking,
+                Mode::Tags | Mode::Confirm => self.selection.cancel_review(),
                 _ => self.selection.reset(),
             },
             Toggle(id, range) => {
@@ -115,7 +122,29 @@ impl Panel {
                     s.focus(w, cx);
                 });
             }
-            AskDelete => self.selection.mode = Mode::Confirm,
+            AskDelete => {
+                if self.selection.mode != Mode::Picking {
+                    return;
+                }
+                let ids = self.selection.ids.clone();
+                let path = self.model.read(cx).db_path.clone();
+                self.selection.mode = Mode::Confirm;
+                self.selection.preparing = Some(cx.spawn(async move |weak, cx| {
+                    let result = cx
+                        .background_spawn(async move { Review::prepare(&path, &ids) })
+                        .await;
+                    let _ = weak.update(cx, |p, cx| {
+                        match result {
+                            Ok(plan) => p.selection.review = Some(plan),
+                            Err(err) => {
+                                p.selection.mode = Mode::Picking;
+                                p.message = err.to_string();
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
             Apply(change) => {
                 let mode = self.selection.mode;
                 if !matches!(
@@ -128,6 +157,7 @@ impl Panel {
                 }
                 let ids = self.selection.ids.clone();
                 let path = self.model.read(cx).db_path.clone();
+                let review = self.selection.review.take();
                 let tags = if mode == Mode::Tags {
                     self.tags.read(cx).value().to_string()
                 } else {
@@ -138,7 +168,11 @@ impl Panel {
                 cx.spawn(async move |weak, cx| {
                     let result = cx
                         .background_spawn(async move {
-                            zhifan::History::apply_batch(&path, &ids, change, &tags)
+                            match (change, review) {
+                                (Change::Delete, Some(plan)) => plan.confirm(&path, &ids),
+                                (Change::Delete, None) => anyhow::bail!("请重新核对删除记录"),
+                                _ => zhifan::History::apply_batch(&path, &ids, change, &tags),
+                            }
                         })
                         .await;
                     let _ = weak.update(cx, |p, cx| {

@@ -2,6 +2,7 @@ pub mod archive;
 pub mod batch;
 pub mod capture;
 pub mod cleanup;
+pub mod deletion;
 pub mod edit;
 mod recovery;
 pub mod search;
@@ -93,6 +94,7 @@ impl History {
         sharing::migrate(&db)?;
         capture::migrate(&db)?;
         recovery::migrate(&db)?;
+        deletion::migrate(&db)?;
         Ok(Self(db))
     }
     pub fn data_version(&self) -> Result<i64> {

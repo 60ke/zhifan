@@ -34,6 +34,11 @@ impl History {
             ensure!(tags.len() <= 512, "标签过长");
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if change == Change::Delete {
+            let count = super::deletion::remove(&tx, ids)?;
+            tx.commit()?;
+            return Ok(count);
+        }
         let mut count = 0;
         {
             let mut read = tx.prepare(
@@ -42,12 +47,11 @@ impl History {
             let mut write = tx.prepare(match change {
                 Change::Favorite(_) => "UPDATE clips SET favorite=?2 WHERE id=?1",
                 Change::Revoke => "UPDATE clips SET shared=0,share_until=0 WHERE id=?1",
-                Change::Delete => "DELETE FROM clips WHERE id=?1",
+                Change::Delete => unreachable!(),
                 Change::AddTags | Change::RemoveTags => {
                     "UPDATE clips SET tags=?2, shared=0,share_until=0 WHERE id=?1"
                 }
             })?;
-            let mut remove_image = tx.prepare("DELETE FROM images WHERE id=?")?;
             let removed: HashSet<_> = tags.split_whitespace().collect();
             for &id in ids {
                 let (old, star, shared): (String, bool, bool) = read
@@ -62,10 +66,6 @@ impl History {
                 count += match change {
                     Change::Favorite(on) if star != on => write.execute(params![id, on])?,
                     Change::Revoke if shared => write.execute([id])?,
-                    Change::Delete => {
-                        remove_image.execute([id])?;
-                        write.execute([id])?
-                    }
                     Change::AddTags | Change::RemoveTags => {
                         let new = if change == Change::AddTags {
                             normalize(&format!("{old} {tags}"))

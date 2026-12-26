@@ -281,7 +281,7 @@ impl Panel {
         let height = f32::from(size.height);
         let wide = width >= 1000. && height >= 510.;
         let narrow = width < 580.;
-        let danger = if m.theme() == 0 { 0xc52e44 } else { 0xff9baf };
+        let danger = danger_color(m.theme());
         let row = || div().flex().items_center().flex_wrap().gap_1();
         let help = |text: &str| {
             div()
