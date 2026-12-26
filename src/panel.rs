@@ -765,6 +765,7 @@ impl Panel {
         #[cfg(target_os = "linux")]
         if let Some(d) = &mut self.desktop {
             d.cancel();
+            d.retry_shortcut(w, cx);
             let _ = d.reposition(&dock::Dock::load(&self.model.read(cx).db), w.scale_factor());
             if d.show(w).is_ok() {
                 return;
@@ -2609,8 +2610,14 @@ impl Render for Panel {
                     p.trigger(action, w, cx)
                 }
             }));
+        #[cfg(target_os = "linux")]
+        let unavailable = self.desktop.as_ref().is_some_and(|d| !d.shortcut_ready());
+        #[cfg(not(target_os = "linux"))]
+        let unavailable = false;
         let msg: &str = if self.images.list_copy.is_some() {
             "正在校验图片…"
+        } else if self.message.is_empty() && unavailable && m.status.is_empty() {
+            "Ctrl+Alt+V 不可用"
         } else if self.message.is_empty() {
             &m.status
         } else {

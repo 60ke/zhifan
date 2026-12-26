@@ -13,8 +13,7 @@ pub struct Desktop {
     conn: Arc<RustConnection>,
     panel: Window,
     root: Window,
-    ctrl: Keycode,
-    v: Keycode,
+    shortcut: Option<(Keycode, Keycode)>,
     target: Option<Window>,
     toggle_return: Option<Window>,
 }
@@ -70,12 +69,10 @@ impl Desktop {
         Ok(())
     }
 
-    fn connect(conn: RustConnection, root: Window, panel: Window) -> Result<Self> {
-        conn.change_window_attributes(
-            panel,
-            &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
-        )?
-        .check()?;
+    fn grab_shortcut(&self) -> Result<(Keycode, Keycode)> {
+        let conn = &*self.conn;
+        let panel = self.panel;
+        let root = self.root;
         let min = conn.setup().min_keycode;
         let keys = conn
             .get_keyboard_mapping(min, conn.setup().max_keycode - min + 1)?
@@ -106,15 +103,16 @@ impl Desktop {
             )?
             .check()?;
         }
-        Ok(Self {
-            conn: Arc::new(conn),
+        conn.change_window_attributes(
             panel,
-            root,
-            ctrl,
-            v,
-            target: None,
-            toggle_return: None,
-        })
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+        )?
+        .check()?;
+        Ok((ctrl, v))
+    }
+
+    pub fn shortcut_ready(&self) -> bool {
+        self.shortcut.is_some()
     }
 
     pub fn install(
@@ -142,12 +140,41 @@ impl Desktop {
         if history {
             return None;
         }
-        let desktop = Self::connect(conn, root, window)
-            .map_err(|e| eprintln!("Ctrl+Alt+V 注册失败: {e}"))
-            .ok()?;
-        let conn = desktop.conn.clone();
+        let mut desktop = Self {
+            conn: Arc::new(conn),
+            panel: window,
+            root,
+            shortcut: None,
+            target: None,
+            toggle_return: None,
+        };
+        desktop.retry_shortcut(w, cx);
+        Some(desktop)
+    }
+
+    pub fn retry_shortcut(
+        &mut self,
+        w: &mut gpui::Window,
+        cx: &mut gpui::Context<super::panel::Panel>,
+    ) {
+        if self.shortcut_ready() {
+            return;
+        }
+        let (ctrl, key) = match self.grab_shortcut() {
+            Ok(keys) => keys,
+            Err(e) => {
+                // This dedicated connection owns only our four lock variants.
+                // Release partial grabs without touching the other client's keys.
+                if let Ok(cookie) = self.conn.ungrab_key(0, self.root, ModMask::ANY) {
+                    let _ = cookie.check();
+                }
+                eprintln!("Ctrl+Alt+V 注册失败: {e}");
+                return;
+            }
+        };
+        self.shortcut = Some((ctrl, key));
+        let conn = self.conn.clone();
         let (tx, rx) = async_channel::bounded(1);
-        let key = desktop.v;
         std::thread::spawn(move || {
             while let Ok(event) = conn.wait_for_event() {
                 if matches!(event, Event::DestroyNotify(_)) {
@@ -174,7 +201,6 @@ impl Desktop {
             }
         })
         .detach();
-        Some(desktop)
     }
 
     pub fn reposition(&self, dock: &crate::dock::Dock, scale: f32) -> Result<()> {
@@ -304,6 +330,9 @@ impl Desktop {
         if !paste {
             return Ok(());
         }
+        let (ctrl, v) = self
+            .shortcut
+            .ok_or_else(|| anyhow::anyhow!("快捷键不可用"))?;
         xtest::get_version(&**c, 2, 2)?.reply()?;
         // Keep the final focus check and the four key events together. Always ungrab on error.
         c.grab_server()?.check()?;
@@ -312,10 +341,10 @@ impl Desktop {
             let mask = c.query_pointer(self.root)?.reply()?.mask;
             ensure!(u16::from(mask) & 0xed == 0, "请先松开组合键");
             for (ty, key) in [
-                (KEY_PRESS_EVENT, self.ctrl),
-                (KEY_PRESS_EVENT, self.v),
-                (KEY_RELEASE_EVENT, self.v),
-                (KEY_RELEASE_EVENT, self.ctrl),
+                (KEY_PRESS_EVENT, ctrl),
+                (KEY_PRESS_EVENT, v),
+                (KEY_RELEASE_EVENT, v),
+                (KEY_RELEASE_EVENT, ctrl),
             ] {
                 xtest::fake_input(&**c, ty, key, 0, self.root, 0, 0, 0)?;
             }

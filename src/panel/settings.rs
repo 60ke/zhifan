@@ -230,18 +230,20 @@ fn miniature(theme: usize, dock: &dock::Dock) -> Div {
 }
 
 impl Panel {
+    #[cfg(target_os = "linux")]
+    fn x11_shortcut(&self, cx: &App) -> Option<bool> {
+        if self.history {
+            let panel = self.model.read(cx).windows[0].as_ref()?.1.upgrade()?;
+            panel.read(cx).desktop.as_ref().map(|d| d.shortcut_ready())
+        } else {
+            self.desktop.as_ref().map(|d| d.shortcut_ready())
+        }
+    }
+
     fn paste_option(&self, cx: &App) -> Option<(&'static str, &'static str)> {
         #[cfg(target_os = "linux")]
         {
-            let x11 = if self.history {
-                self.model.read(cx).windows[0]
-                    .as_ref()
-                    .and_then(|(_, weak)| weak.upgrade())
-                    .is_some_and(|p| p.read(cx).desktop.is_some())
-            } else {
-                self.desktop.is_some()
-            };
-            if x11 {
+            if self.x11_shortcut(cx) == Some(true) {
                 return Some(("paste", "Ctrl+Alt+V"));
             }
             if sway::available() {
@@ -546,6 +548,10 @@ impl Panel {
                         "{shortcut} 唤醒快捷面板后生效。无法确认目标窗口时请手动粘贴。"
                     )));
             } else {
+                #[cfg(target_os = "linux")]
+                if self.x11_shortcut(cx) == Some(false) {
+                    return area.child(help("Ctrl+Alt+V 注册失败。请检查快捷键占用，再从托盘或应用菜单打开快捷面板重试。"));
+                }
                 area = area.child(help("当前没有可用的全局快捷键，选择内容后请手动粘贴。"))
             }
             area
