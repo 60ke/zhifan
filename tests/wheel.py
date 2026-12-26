@@ -84,6 +84,11 @@ def check(path):
 
     def stop_on_copy():
         key("Home")
+        key("Control_L", "j")
+        key("5")
+        wheel(5, 15)
+        key("Escape")
+        assert copy("Return") == "card 1", "wheel moved the list behind numeric seek"
         wheel(5, 30, 0.025)
         key("Control_L", "c")
         time.sleep(0.7)

@@ -1,12 +1,13 @@
 //! Position within the visible search results. Seeking must never run Copy.
-use super::Panel;
+use super::{Anchor, Panel};
 use gpui::*;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
 struct Drag {
     bounds: Bounds<Pixels>,
-    original: Option<i64>,
+    original: Option<Anchor>,
+    missing: bool,
 }
 
 #[derive(Default)]
@@ -82,6 +83,7 @@ impl Panel {
             return;
         }
         self.cancel_submit();
+        self.stop_wheel();
         self.focus.focus(w);
         self.seek.clear();
         self.seek.number = Some(String::new());
@@ -92,10 +94,17 @@ impl Panel {
         if let Some(drag) = self.seek.drag {
             if key == "escape" {
                 self.seek.clear();
-                if let Some(id) = drag.original
-                    && let Some(i) = self.ids.iter().position(|&v| v == id)
+                if let Some(Anchor { id, fraction }) = drag.original
+                    && let Some(i) = self.row_index(id)
                 {
-                    self.center_on(i);
+                    self.selected = i;
+                    self.location_missing = drag.missing;
+                    self.target =
+                        (self.card_center(i) - fraction * self.span).clamp(0., self.extent);
+                    self.offset = self.target;
+                } else {
+                    self.location_missing = true;
+                    self.message = "原记录已删除或不再匹配，请重新选择".into();
                 }
             }
         } else if let Some(value) = &mut self.seek.number {
@@ -242,7 +251,8 @@ impl Panel {
 
                     p.seek.drag = Some(Drag {
                         bounds: bounds.get(),
-                        original: p.ids.get(p.selected).copied(),
+                        original: p.ids.get(p.selected).map(|&id| p.anchor_for(id)),
+                        missing: p.location_missing,
                     });
                     p.drag_to(e.position.x, cx);
                 }),

@@ -3382,7 +3382,7 @@ impl Render for Panel {
                 )
             })
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
-                if p.seek.dragging() {
+                if p.seek.dragging() || p.seek.number.is_some() {
                     return;
                 }
                 let d = e.delta.pixel_delta(px(42.));
@@ -3390,11 +3390,12 @@ impl Render for Panel {
                 if delta == 0. || !delta.is_finite() {
                     return;
                 }
-                if p.location_missing {
-                    p.message.clear();
-                    p.location_missing = false;
-                }
+                // A detent or residual touchpad motion is not an explicit
+                // selection after a filtered edit, deletion or expired result.
                 let target = scroll_target(p.offset, p.target, delta, p.extent, e.delta.precise());
+                if target == p.offset && p.target == p.offset {
+                    return;
+                }
                 if target != p.offset {
                     p.images.list_copy = None;
                 }

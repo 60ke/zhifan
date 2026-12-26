@@ -2,7 +2,8 @@
 import sqlite3
 import time
 
-from batch import click, d, key, run
+from batch import X, click, d, key, run, xtest
+from wheel import wheel
 from edit import focus, replace
 from reader import expect
 
@@ -41,6 +42,12 @@ def check(path):
         replace("other")
         key("Control_L", "s")
         time.sleep(0.45)
+        # Scrolling over the remaining matches must not implicitly select one.
+        g = windows[width].get_geometry()
+        xtest.fake_input(d, X.MotionNotify, x=g.x + 145, y=g.y + 135)
+        d.sync()
+        time.sleep(0.15)
+        wheel(4, 1, 0.3)
         key("Return")
         key("Control_L", "c")
         expect("copy" if width == 1200 else "revised")
