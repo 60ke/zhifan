@@ -32,7 +32,7 @@ cargo run --locked
 - Linux 在 `$XDG_DATA_HOME/zhifan/history.db`（默认 `~/.local/share/zhifan/history.db`）明文保存，暂停后仍保留历史。默认永久保留，无法可靠识别敏感信息，复制密码前请暂停。
 - 自动记录会检查来源应用提供的隐私标记。X11 和 Wayland 识别部分 KDE、KeePassXC 标记，macOS 检查隐藏、临时及自动生成等粘贴板类型，Windows 检查禁止监控及禁止进入历史的格式。来源应用可能不提供标记，剪贴板也可能在读取期间变化。X11 无法取得格式列表时会跳过本次采集。X11 在识别出隐私标记后，会忽略该来源窗口的后续轮询，直到检测到剪贴板所有权重新声明或发生变化。缺少 XFixes 时，可能要等到切换来源窗口才恢复该来源的采集。「手动保存」是主动操作，暂停时仍可用，也不会过滤上述标记。
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
-- 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。也可以[组合标签和关键词](#搜索正文与标签)。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
+- 滚轮按时间平滑滚动，触控板按像素跟随，点击或拖动定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。也可以[组合标签和关键词](#搜索正文与标签)。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
 - 在[筛选结果](design/runtime-results.png)点「定位」，或在列表和预览中按 L，可在当前窗口的[完整历史](design/runtime-location.png)查看同一条记录前后的内容。定位不会写入剪贴板。按 Esc 或点「返回结果」可恢复关键词、收藏和类型条件，并重新选中原记录。新搜索会结束定位。原记录已删除或不再匹配时，请先重新选择再按回车。
 - 历史窗口足够宽时，设置分两栏展示。快捷面板和窄窗口通过「外观」「记录」「数据」「共享」切换。外观缩略图以 16∶9 屏幕示意停靠位置和尺寸，实际效果以当前屏幕为准。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。在面板或历史窗口中打开设置，都可以调整浮动面板。厚度可选 22%、29%（默认）和 35%，沿边长度可选 60%、80% 和 100%（默认）。缩短后沿屏幕边缘居中，小屏幕会限制最小尺寸以保留操作区。
@@ -157,6 +157,12 @@ cargo run --locked
 
 列表在后台检索排序后的记录编号，按需读取可见卡片。输入新查询时取消上一轮检索。搜索长文本时，卡片展示命中位置附近的片段，复制与编辑仍使用全文。列表使用最长边 512 像素的缩略图，离开可见区域后释放纹理。按 Space 预览原图，复制仍使用原始 PNG。
 
+### 按序号定位
+
+点击或拖动搜索框旁的定位条，按当前结果的顺序浏览。刻度均分记录数，时间间隔可以不同。拖动时搜索框暂时显示选中记录的日期和时间，松手后恢复搜索，按 `Esc` 回到拖动前选中的记录。[查看 10 万条记录的实测截图](design/runtime-seek.png)。
+
+点击序号，或在列表获得焦点时按 `Ctrl+J`（macOS 用 `⌘J`），输入从 1 开始的序号后按 `Enter`。例如筛选后共有 80 条，输入 32 会选中第 32 条匹配结果。跳转不会修改剪贴板，再次按 `Enter` 才执行复制或粘贴。
+
 ### 滚动与快捷复制
 
 滚轮移动列表时，选中框跟随当前画面。选中卡片的中心滑出视口后，选中框会移到最近的可见卡片。滚动途中可以用方向键、Home 或 End 接管。收到触控板像素事件时，面板直接跟随位移。
@@ -280,6 +286,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 # 在隔离的 1920×1080、24 位色深 Xvfb 中
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan

@@ -1,0 +1,290 @@
+//! Position within the visible search results. Seeking must never run Copy.
+use super::Panel;
+use gpui::*;
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy)]
+struct Drag {
+    bounds: Bounds<Pixels>,
+    original: Option<i64>,
+}
+
+#[derive(Default)]
+pub(super) struct Seek {
+    drag: Option<Drag>,
+    pub number: Option<String>,
+}
+
+fn index(x: f32, width: f32, count: usize) -> Option<usize> {
+    if count == 0 || width <= 0. {
+        return None;
+    }
+    // Leave room for the thumb at both ends.
+    let fraction = ((x - 5.) / (width - 10.).max(1.)).clamp(0., 1.);
+    Some((fraction as f64 * (count - 1) as f64).round() as usize)
+}
+
+fn parse(value: &str, count: usize) -> Option<usize> {
+    value
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(1)
+        .filter(|&i| i < count)
+}
+
+impl Seek {
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl Panel {
+    fn center_on(&mut self, index: usize) {
+        if index >= self.ids.len() {
+            return;
+        }
+        self.selected = index;
+        self.following_wheel = false;
+        self.last_frame = None;
+        self.location_missing = false;
+        self.target = ((index as f64 + 0.5) * self.step - self.span / 2.).clamp(0., self.extent);
+        self.offset = self.target;
+    }
+
+    fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = self.seek.drag else {
+            return;
+        };
+        if let Some(i) = index(
+            (x - drag.bounds.left()).into(),
+            drag.bounds.size.width.into(),
+            self.ids.len(),
+        ) {
+            self.center_on(i);
+            cx.notify();
+        }
+    }
+
+    pub fn begin_number(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.ids.is_empty() {
+            return;
+        }
+        self.cancel_submit();
+        self.focus.focus(w);
+        self.seek.clear();
+        self.seek.number = Some(String::new());
+        cx.notify();
+    }
+
+    pub fn seek_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(drag) = self.seek.drag {
+            if key == "escape" {
+                self.seek.clear();
+                if let Some(id) = drag.original
+                    && let Some(i) = self.ids.iter().position(|&v| v == id)
+                {
+                    self.center_on(i);
+                }
+            }
+        } else if let Some(value) = &mut self.seek.number {
+            match key {
+                "escape" => self.seek.clear(),
+                "backspace" => {
+                    value.pop();
+                }
+                "enter" => {
+                    if let Some(i) = parse(value, self.ids.len()) {
+                        self.seek.clear();
+                        self.center_on(i);
+                    }
+                }
+                _ if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() && value.len() < 20 => {
+                    value.push_str(key)
+                }
+                _ => return,
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn number_bar(&self, value: &str, accent: u32, card: u32, cx: &Context<Self>) -> Div {
+        let allowed = parse(value, self.ids.len()).is_some();
+        let button = |label: &'static str, key: &'static str| {
+            div()
+                .px_2()
+                .py_1()
+                .cursor_pointer()
+                .rounded_md()
+                .bg(rgb(card))
+                .text_color(rgb(accent))
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, _, cx| {
+                        cx.stop_propagation();
+                        p.seek_key(key, cx);
+                    }),
+                )
+        };
+        let prompt = if value.is_empty() {
+            "输入序号".into()
+        } else {
+            format!("{value}▏")
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(13.))
+            .child(button("取消", "escape"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(185.))
+                    .rounded_md()
+                    .bg(rgb(card))
+                    .px_2()
+                    .py_1()
+                    .text_color(rgb(accent))
+                    .child(prompt),
+            )
+            .child(format!("1 – {}", self.ids.len()));
+        if allowed {
+            row = row.child(button("跳转 ↵", "enter"));
+        } else if !value.is_empty() {
+            row = row.child("超出范围");
+        }
+        row
+    }
+
+    pub fn seek_events(&self, root: Div, cx: &Context<Self>) -> Div {
+        let release = |p: &mut Panel, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Panel>| {
+            if p.seek.dragging() {
+                p.drag_to(e.position.x, cx);
+                p.seek.clear();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        };
+        root.on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, _, cx| {
+            if !p.seek.dragging() {
+                return;
+            }
+            if e.dragging() {
+                p.drag_to(e.position.x, cx);
+            } else {
+                p.seek.clear();
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(MouseButton::Left, cx.listener(release))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+    }
+
+    pub fn track(&self, width: f32, accent: u32, muted: u32, cx: &Context<Self>) -> Div {
+        let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let rect = bounds.clone();
+        let active = self.seek.dragging();
+        let fraction = if self.ids.is_empty() || self.location_missing {
+            None
+        } else {
+            Some(self.selected as f32 / self.ids.len().saturating_sub(1).max(1) as f32)
+        };
+        div()
+            .w(px(width))
+            .h(px(24.))
+            .flex_none()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                    if p.ids.is_empty() {
+                        return;
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.cancel_submit();
+                    p.focus.focus(w);
+
+                    p.seek.drag = Some(Drag {
+                        bounds: bounds.get(),
+                        original: p.ids.get(p.selected).copied(),
+                    });
+                    p.drag_to(e.position.x, cx);
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, w, _| {
+                        rect.set(b);
+                        let left = b.left() + px(5.);
+                        let y = b.top() + b.size.height / 2.;
+                        let span = b.size.width - px(10.);
+                        let x = left + span * fraction.unwrap_or(0.);
+                        let mut paint = |x, y, width, height, color, r| {
+                            w.paint_quad(
+                                fill(Bounds::new(point(x, y), size(width, height)), color)
+                                    .corner_radii(px(r)),
+                            )
+                        };
+                        paint(
+                            left,
+                            y - px(1.),
+                            span,
+                            px(2.),
+                            rgba((muted << 8) | 0x88),
+                            1.,
+                        );
+                        if fraction.is_some() {
+                            paint(left, y - px(1.), x - left, px(2.), rgb(accent), 1.);
+                        }
+                        for i in 0..12 {
+                            let tick = left + span * (i as f32 / 11.);
+                            let color = if tick <= x && fraction.is_some() {
+                                accent
+                            } else {
+                                muted
+                            };
+                            paint(tick - px(1.), y - px(3.), px(2.), px(6.), rgb(color), 1.);
+                        }
+                        if fraction.is_some() {
+                            let r = if active { 5. } else { 4. };
+                            paint(x - px(r), y - px(r), px(2. * r), px(2. * r), rgb(accent), r);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{index, parse};
+    #[test]
+    fn both_ends_and_intermediate_positions() {
+        assert_eq!(index(-20., 164., 100000), Some(0));
+        assert_eq!(index(82., 164., 100001), Some(50000));
+        assert_eq!(index(200., 164., 100000), Some(99999));
+        assert_eq!(index(85., 164., 1), Some(0));
+        assert_eq!(index(0., 164., 0), None);
+        assert_eq!(index(0., 0., 12), None);
+        let positions: Vec<_> = (5..=159)
+            .map(|x| index(x as f32, 164., 100000).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|w| w[1] > w[0]));
+    }
+    #[test]
+    fn numbers_are_one_based_and_checked() {
+        for bad in ["", "0", "23", "-1", "18446744073709551616"] {
+            assert_eq!(parse(bad, 22), None);
+        }
+        assert_eq!(parse("1", 22), Some(0));
+        assert_eq!(parse("22", 22), Some(21));
+    }
+}

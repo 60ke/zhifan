@@ -2,6 +2,7 @@ mod merge;
 mod picker;
 mod pictures;
 mod reader;
+mod seek;
 mod selection;
 mod settings;
 mod viewer;
@@ -112,6 +113,7 @@ impl SearchTask {
 
 pub struct Panel {
     selection: Selection,
+    seek: seek::Seek,
     undo: Option<(zhifan::deletion::Undo, Task<()>)>,
     picker: Option<picker::Picker>,
     review: Option<Review>,
@@ -255,6 +257,10 @@ impl Panel {
                 return;
             }
             p.cancel_submit();
+            if p.seek.number.is_some() || p.seek.dragging() {
+                p.seek.clear();
+                cx.notify();
+            }
             #[cfg(target_os = "linux")]
             {
                 // Sway may queue a leave during scratchpad restoration.
@@ -274,6 +280,7 @@ impl Panel {
         cx.on_release(|p, cx| p.images.release(cx)).detach();
         let mut p = Self {
             selection: Selection::default(),
+            seek: Default::default(),
             undo: None,
             review: None,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -431,6 +438,7 @@ impl Panel {
     // Keep the input and editing state alive, but never decode images or
     // rescan the history for each clipboard change behind a hidden window.
     fn suspend(&mut self, w: &mut Window) {
+        self.seek.clear();
         self.hidden = true;
         self.last_frame = None;
         self.images.retain(&[], w);
@@ -773,6 +781,7 @@ impl Panel {
         };
         let changed = self.criteria != criteria;
         if changed {
+            self.seek.clear();
             self.selection.reset();
             self.ids.clear();
             self.cards.clear();
@@ -1242,6 +1251,7 @@ impl Panel {
         cx.notify();
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
+        self.seek.clear();
         self.cancel_submit();
         if self.selection.mode == Mode::Saving {
             return;
@@ -1446,6 +1456,19 @@ impl Render for Panel {
                 if key != "enter" {
                     p.cancel_submit();
                 }
+                if p.seek.dragging() || p.seek.number.is_some() {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    if !mods.control && !mods.alt && !mods.platform {
+                        p.seek_key(key, cx);
+                    }
+                    return;
+                }
+                if key == "enter" && e.is_held && p.focus.is_focused(w) {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if p.picker.is_some() {
                     if key == "escape" {
                         p.pick(picker::Action::Cancel, w, cx);
@@ -1510,6 +1533,19 @@ impl Render for Panel {
                     return;
                 }
                 if !p.focus.is_focused(w) || p.editing.is_some() {
+                    return;
+                }
+                if key == "j"
+                    && (mods.control || mods.platform)
+                    && !mods.alt
+                    && !mods.shift
+                    && !e.is_held
+                    && p.preview.is_none()
+                    && matches!(p.selection.mode, Mode::Off | Mode::Picking)
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.begin_number(w, cx);
                     return;
                 }
                 if key == "l"
@@ -2170,28 +2206,29 @@ impl Render for Panel {
         } else {
             format!("{}/{}", (self.selected + 1).min(total), total)
         };
+        let root = self.seek_events(root, cx);
+        // Reserve enough width for the last position. Otherwise the strip
+        // slides under the pointer when the position gains a digit.
+        let digits = total.max(1).ilog10() as f32 + 1.;
+        let counter = || {
+            div()
+                .w(px(digits * 18. + 7.))
+                .flex_none()
+                .cursor_pointer()
+                .child(position.clone())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|p, _, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        p.begin_number(w, cx);
+                    }),
+                )
+        };
         let ruler = line()
             .child(btn("↤", Jump(0)))
-            .children((0..12).map(|i| {
-                let index = i * total.saturating_sub(1) / 11;
-                div()
-                    .w(px(10.))
-                    .h(px(18.))
-                    .pt(px(7.))
-                    .cursor_pointer()
-                    .child(div().h(px(4.)).rounded_sm().bg(rgb(
-                        if total > 0 && !self.location_missing && i * total <= self.selected * 12 {
-                            accent
-                        } else {
-                            muted
-                        },
-                    )))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, w, cx| p.trigger(Jump(index), w, cx)),
-                    )
-            }))
-            .child(position.clone());
+            .child(self.track(164., accent, muted, cx))
+            .child(counter());
         let search = line()
             .flex_1()
             .when(!compact, |s| s.max_w(px(410.)))
@@ -2201,10 +2238,27 @@ impl Render for Panel {
             .border_color(rgba(edge))
             .px_3()
             .child(
-                Input::new(&self.search)
-                    .appearance(false)
-                    .cleanable(true)
-                    .small(),
+                if self.seek.dragging()
+                    && let Some(card) = self
+                        .ids
+                        .get(self.selected)
+                        .and_then(|id| self.cards.get(id))
+                {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(rgb(accent))
+                        .child(format!("{}   ·   松开定位，Esc 取消", card.time))
+                        .into_any_element()
+                } else {
+                    Input::new(&self.search)
+                        .appearance(false)
+                        .cleanable(true)
+                        .small()
+                        .into_any_element()
+                },
             );
         let tabs = || {
             if self.saved_results.is_some() {
@@ -2219,8 +2273,7 @@ impl Render for Panel {
                             },
                             ShowHistory,
                         ))
-                    })
-                    .when(compact, |s| s.child(position.clone()));
+                    });
             }
             line()
                 .child(
@@ -2269,7 +2322,11 @@ impl Render for Panel {
             .child(search)
             .when(!compact, |s| s.child(tabs()))
             .child(actions);
-        let mut root = root.child(top);
+        let mut root = if let Some(value) = &self.seek.number {
+            root.child(self.number_bar(value, accent, card, cx))
+        } else {
+            root.child(top)
+        };
         if compact {
             root = root.child(
                 line()
@@ -2277,6 +2334,16 @@ impl Render for Panel {
                     .when(!m.recording.active(), |s| {
                         s.child(btn("手动保存", SaveClipboard))
                     })
+                    .when(
+                        self.seek.number.is_none() && msg.is_empty() && width >= 480.,
+                        |s| s.child(self.track((width - 380.).clamp(80., 164.), accent, muted, cx)),
+                    )
+                    .when(
+                        self.seek.number.is_none()
+                            && msg.is_empty()
+                            && width >= 285. + digits * 18.,
+                        |s| s.child(counter().text_size(px(12.))),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(msg.clone())),
             )
         }
@@ -2377,6 +2444,9 @@ impl Render for Panel {
             .flex()
             .when(vertical, |s| s.flex_col())
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
+                if p.seek.dragging() {
+                    return;
+                }
                 let d = e.delta.pixel_delta(px(42.));
                 let delta = f64::from(f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y }));
                 if delta == 0. || !delta.is_finite() {

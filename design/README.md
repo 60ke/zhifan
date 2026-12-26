@@ -2,6 +2,10 @@
 
 以下为概念设计。请对照[实测界面](runtime.png)查看开发进度。图标原稿见 [B0](B0.png)，应用内使用[手绘矢量版](../assets/zhifan.svg)。
 
+## 横向卡片实测
+
+[浮岛定位条](runtime-seek.png)展示 10 万条模拟记录中拖到第 53,250 条时的界面。日期和时间复用搜索框的位置，卡片区保持原有高度。
+
 ## 历史窗口实测
 
 [浮岛标签改名](runtime-tag-rename.png)展示了将 ux 合并到 design 前的核对页。另见 [360 × 300 标签列表](runtime-tags-narrow.png)。
