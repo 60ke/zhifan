@@ -221,7 +221,7 @@ Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向�
 
 采集、手动保存和导入 PNG 时，知返会在写入前逐行解码、检查校验码并读取到文件结束块。自动采集会跳过截断、损坏、超限或带动画的 PNG，后续正常内容仍可记录。Linux 的 X11 和 Wayland 自动采集在后台线程执行检查，手动保存时大图校验可能需要一些时间。
 
-图片以原始字节保存。从列表直接复制时只检查文件头和尺寸，不重新解码整张图片。该检查不会修复旧版已存入的损坏记录，导出时仍会完整校验。
+图片以原始字节保存。从列表直接复制时，知返在后台读取并逐行校验 PNG。校验通过后才会写入剪贴板或直接粘贴。图片截断、校验失败或超过上限时，原剪贴板保持不变。校验期间移动选择、切换窗口或收起面板可取消本次复制。
 
 在快捷面板或历史窗口中选中图片，按 Space 打开[原图预览](design/runtime-viewer.png)。阅读长截图时按 W 从顶部开始，滚轮上下浏览，按住 Shift 滚动可横移，也可以拖动图片。按住 Ctrl 或 ⌘ 滚动可围绕指针缩放。双击可在原始像素和适应窗口之间切换。
 
@@ -378,6 +378,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repair.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_copy.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/list_copy.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan x11

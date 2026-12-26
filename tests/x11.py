@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check_copy()
         mark_clipboard()
         g = panel.get_geometry()
-        xtest.fake_input(d, X.MotionNotify, x=g.x+145, y=g.y+20)
+        xtest.fake_input(d, X.MotionNotify, x=g.x+227, y=g.y+20)  # Copy full text after Tags and Favorite
         xtest.fake_input(d, X.ButtonPress, 1)
         xtest.fake_input(d, X.ButtonRelease, 1)
         d.sync()

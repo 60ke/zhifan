@@ -206,9 +206,13 @@ impl History {
         self.copy_edit(&self.begin_edit(source)?, body, tags)
     }
     pub fn png(&self, id: i64) -> Result<Vec<u8>> {
-        Ok(self
-            .0
-            .query_row("SELECT png FROM images WHERE id=?", [id], |r| r.get(0))?)
+        // Check the length in SQLite before materializing a legacy blob in memory.
+        let bytes: Option<Vec<u8>> = self.0.query_row(
+            "SELECT CASE WHEN length(png) <= 8388608 THEN png END FROM images WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        bytes.context("图片超过 8 MiB")
     }
     pub fn is_favorite(&self, id: i64) -> Result<bool> {
         Ok(self
@@ -336,6 +340,18 @@ mod tests {
         let checked = CheckedPng::new(image.to_vec())?;
         let id = h.capture_checked_png(&checked)?;
         assert_eq!(h.png(id)?, image);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_stored_image_is_not_loaded() -> Result<()> {
+        let db = store();
+        let id = db.save(None, "photo", "")?;
+        db.0.execute(
+            "INSERT INTO images(id,png) VALUES(?,zeroblob(8388609))",
+            [id],
+        )?;
+        assert!(db.png(id).unwrap_err().to_string().contains("8 MiB"));
         Ok(())
     }
 

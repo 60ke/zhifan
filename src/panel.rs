@@ -289,6 +289,7 @@ impl Panel {
 
     fn cancel_submit(&mut self) {
         self.images.pending_copy = None;
+        self.images.list_copy = None;
         if let Some(task) = &mut self.searching {
             task.submit = None;
             task.moves.clear();
@@ -537,6 +538,7 @@ impl Panel {
     fn suspend(&mut self, w: &mut Window) {
         self.seek.clear();
         self.hidden = true;
+        self.cancel_submit();
         self.last_frame = None;
         self.images.retain(&[], w);
         self.images.close_preview(w);
@@ -1018,6 +1020,7 @@ impl Panel {
         };
         let changed = self.criteria != criteria;
         if changed {
+            self.cancel_submit();
             self.seek.clear();
             self.selection.reset();
             self.ids.clear();
@@ -1195,6 +1198,28 @@ impl Panel {
         }
     }
 
+    fn finish_copy(
+        &mut self,
+        content: Content,
+        dismiss: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        match &content {
+            Content::Png(image) => self
+                .model
+                .update(cx, |m, cx| m.output.write(image.bytes(), cx))?,
+            Content::Text(body) => cx.write_to_clipboard(ClipboardItem::new_string(body.clone())),
+        }
+        self.model.update(cx, |m, _| m.last = Some(content));
+        self.message = "已复制".into();
+        if dismiss {
+            self.preview = None;
+            self.dismiss(w, true, cx);
+        }
+        Ok(())
+    }
+
     fn execute(
         &mut self,
         a: Command,
@@ -1222,23 +1247,12 @@ impl Panel {
                         Content::Png(photo.original.clone())
                     }
                     _ if db.is_image(id)? => {
-                        let bytes = db.png(id)?;
-                        zhifan::validate_png_bounds(&bytes)?;
-                        Content::Png(Arc::new(ClipboardPng::Stored(bytes)))
+                        self.copy_list_image(id, matches!(a, Copy(_)), w, cx);
+                        return Ok(());
                     }
                     _ => Content::Text(db.body(id)?),
                 };
-                match &content {
-                    Content::Png(image) => {
-                        model.update(cx, |m, cx| m.output.write(image.bytes(), cx))?
-                    }
-                    Content::Text(body) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
-                    }
-                }
-                model.update(cx, |m, _| m.last = Some(content));
-                self.message = "已复制".into();
-                return Ok(());
+                return self.finish_copy(content, matches!(a, Copy(_)), w, cx);
             }
             Favorite(id, on) => {
                 db.set_favorite(id, on)?;
@@ -1729,10 +1743,6 @@ impl Panel {
                 && editor.prompt.is_none()
             {
                 editor.body.update(cx, |s, cx| s.focus(w, cx));
-            }
-            if matches!(a, Command::Copy(_)) {
-                self.preview = None;
-                self.dismiss(w, true, cx)
             }
         }
     }
@@ -2244,7 +2254,9 @@ impl Render for Panel {
                     p.trigger(action, w, cx)
                 }
             }));
-        let msg = if self.message.is_empty() {
+        let msg: &str = if self.images.list_copy.is_some() {
+            "正在校验图片…"
+        } else if self.message.is_empty() {
             &m.status
         } else {
             &self.message
@@ -2289,7 +2301,7 @@ impl Render for Panel {
                 .child(div().id("review-share").flex_1().min_h_0().overflow_y_scroll().rounded_lg().p_3().bg(gradient(surface))
                     .child(div().text_color(rgb(accent)).child(format!("标签 · {}",if review.tags.is_empty(){"无"}else{&review.tags})))
                     .child(div().mt_2().child(review.body.clone())))
-                .child(div().text_color(rgb(accent)).child(msg.clone()))
+                .child(div().text_color(rgb(accent)).child(msg.to_owned()))
                 .child(line().flex_wrap().child("共享时长")
                     .child(btn("15 分钟",Grant(Term::QuarterHour)).text_color(rgb(accent)))
                     .child(btn("1 小时",Grant(Term::Hour)))
@@ -2440,7 +2452,7 @@ impl Render for Panel {
                                 ),
                         ),
                 };
-            return root.child(page.child(msg.clone())).children(picker);
+            return root.child(page.child(msg.to_owned())).children(picker);
         }
         if self.preview.is_none() {
             self.images.close_preview(w);
@@ -2475,7 +2487,7 @@ impl Render for Panel {
             return root.child(
                 line()
                     .child(btn("取消", ResolveRepair(false)))
-                    .child(msg.clone()),
+                    .child(msg.to_owned()),
             );
         }
         let filtered = self.criteria != Search::default();
@@ -2561,7 +2573,7 @@ impl Render for Panel {
                 }
             }
             if !msg.is_empty() {
-                bar = bar.child(msg.clone());
+                bar = bar.child(msg.to_owned());
             }
             let content = div()
                 .flex_1()
@@ -2927,12 +2939,12 @@ impl Render for Panel {
                             .min_w_0()
                             .max_w(px(180.))
                             .truncate()
-                            .child(msg.clone()),
+                            .child(msg.to_owned()),
                     )
             } else if compact {
-                div().flex_1().min_w_0().truncate().child(msg.clone())
+                div().flex_1().min_w_0().truncate().child(msg.to_owned())
             } else {
-                div().text_color(rgb(accent)).child(msg.clone())
+                div().text_color(rgb(accent)).child(msg.to_owned())
             }
         };
         let top = line()

@@ -11,6 +11,7 @@ pub(super) struct Pictures {
     thumbnails: HashMap<i64, Option<Arc<RenderImage>>>,
     full: Option<(i64, Option<Arc<Photo>>)>,
     pub viewer: Viewer,
+    pub list_copy: Option<gpui::Task<()>>,
     pub pending_copy: Option<(super::Command, std::time::Instant)>,
     busy: bool,
     generation: u64,
@@ -195,6 +196,7 @@ pub(super) struct Candidate {
 impl Pictures {
     pub fn invalidate(&mut self, id: i64, w: &mut Window) {
         self.pending_copy = None;
+        self.list_copy = None;
         self.generation = self.generation.wrapping_add(1);
         if let Some(Some(image)) = self.thumbnails.remove(&id) {
             let _ = w.drop_image(image);
@@ -213,6 +215,47 @@ impl Pictures {
 }
 
 impl Panel {
+    // The task owns the right to write. A new action, focus loss or hiding
+    // the panel drops it, even if the worker is still validating a large PNG.
+    pub(super) fn copy_list_image(
+        &mut self,
+        id: i64,
+        dismiss: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.model.read(cx).db_path.clone();
+        self.images.list_copy = Some(cx.spawn_in(w, async move |weak, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let db = zhifan::History::reader(&path)?;
+                    super::Content::png(db.png(id)?)
+                })
+                .await;
+            let _ = weak.update_in(cx, |p, w, cx| {
+                p.images.list_copy = None;
+                cx.notify();
+                if p.hidden
+                    || !w.is_window_active()
+                    || !p.focus.is_focused(w)
+                    || p.preview.is_some()
+                    || p.location_missing
+                    || p.row_index(id).is_none()
+                {
+                    return;
+                }
+                match result {
+                    Ok(content) => {
+                        if let Err(err) = p.finish_copy(content, dismiss, w, cx) {
+                            p.message = err.to_string();
+                        }
+                    }
+                    Err(err) => p.message = format!("未复制 · {err}"),
+                }
+            });
+        }));
+    }
+
     pub(super) fn choose_image_backup(&mut self, id: i64, cx: &mut Context<Self>) {
         if self.images.checking.is_some() || self.archiving {
             return;
