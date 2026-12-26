@@ -1,0 +1,70 @@
+name: Native package checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/native.yml'
+      - 'packaging/windows.ps1'
+      - 'packaging/macos.sh'
+      - 'crates/native/**'
+      - 'build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Package and self-test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Rust toolchain
+        run: rustc +stable -vV
+      - name: Verify Metal compiler
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [[ -d /Applications/Xcode_16.4.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun --sdk macosx metal --version
+      - name: Locate Windows SDK tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Where-Object { Test-Path (Join-Path $_.DirectoryName 'rc.exe') } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (!$sdk) { throw "Missing x64 Windows SDK with fxc.exe and rc.exe" }
+          $sdk.DirectoryName >> $env:GITHUB_PATH
+          "GPUI_FXC_PATH=$($sdk.FullName)" >> $env:GITHUB_ENV
+      - name: Test native adapters
+        run: cargo +stable test --release --locked -p zhifan-native
+      - name: Build and verify Windows ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows.ps1
+      - name: Build and verify macOS app
+        if: runner.os == 'macOS'
+        run: ./packaging/macos.sh
