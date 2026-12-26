@@ -65,15 +65,15 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(0.7)
             original = geometry(history)
             click(history, 1138, 24)
-            click(history, 193, 175)  # 60% length
-            click(history, 145, 147)  # 22% thickness
+            click(history, 330, 351)  # 60% length
+            click(history, 276, 310)  # 22% thickness
             for x, expected in [
-                (236, (1498, 240, 422, 624)),
-                (190, (0, 240, 422, 624)),
-                (98, (384, 842, 1152, 238)),
-                (145, final),
+                (368, (1498, 240, 422, 624)),
+                (322, (0, 240, 422, 624)),
+                (230, (384, 842, 1152, 238)),
+                (276, final),
             ]:
-                click(history, x, 119)
+                click(history, x, 270)
                 wait_for(lambda: geometry(panel) == expected)
                 assert geometry(history) == original
                 assert d.get_input_focus().focus.id == history.id

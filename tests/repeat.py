@@ -31,7 +31,7 @@ def check(path):
     d.sync()
     time.sleep(0.4)
     click(history, 1138, 24)
-    click(history, 236, 206)
+    click(history, 820, 227)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT value FROM settings WHERE key='repeat'").fetchone() == ("recent",)
         db.execute("UPDATE clips SET favorite=1 WHERE id=1")

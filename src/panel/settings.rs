@@ -1,0 +1,431 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Tab {
+    Appearance,
+    Recording,
+    Storage,
+    Sharing,
+}
+
+pub(super) struct Palette {
+    pub accent: u32,
+    pub muted: u32,
+    pub card: u32,
+    pub edge: u32,
+    pub surface: (u32, u32),
+}
+
+fn gradient(a: u32, b: u32) -> Background {
+    linear_gradient(
+        145.,
+        linear_color_stop(rgba(a), 0.),
+        linear_color_stop(rgba(b), 1.),
+    )
+}
+
+// The same normalized 16:9 display for all themes lets users compare placement.
+fn miniature(theme: usize, dock: &dock::Dock) -> Div {
+    let (a, b, base, ink) = [
+        (0xb2d8ffff, 0x88a5e8ff, 0xf8fcffff, 0x116cdd),
+        (0x302571ff, 0x9a54d1ff, 0x47387aff, 0xe3aeff),
+        (0x304255ff, 0x11171fff, 0x10151aff, 0x4bf7be),
+    ][theme];
+    let [x, y, width, height] = dock.rect(1920., 1080.);
+    let screen = div()
+        .relative()
+        .w(px(128.))
+        .h(px(72.))
+        .rounded_md()
+        .overflow_hidden()
+        .bg(gradient(a, b))
+        .child(
+            div()
+                .absolute()
+                .left(px(19.))
+                .top(px(10.))
+                .w(px(90.))
+                .h(px(52.))
+                .rounded_sm()
+                .bg(rgba(base))
+                .p_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children([32., 68., 52., 62.].into_iter().map(|v| {
+                    div()
+                        .h(px(3.))
+                        .w(px(v))
+                        .rounded_sm()
+                        .bg(rgba((ink << 8) | 0x55))
+                })),
+        );
+    screen.child(
+        div()
+            .absolute()
+            .left(px(x / 15.))
+            .top(px(y / 15.))
+            .w(px(width / 15.))
+            .h(px(height / 15.))
+            .rounded_sm()
+            .bg(rgb(ink))
+            .flex()
+            .gap(px(2.))
+            .p(px(2.))
+            .when(dock.side(), |s| s.flex_col())
+            .children((0..5).map(|_| div().flex_1().rounded_sm().bg(rgba(base)))),
+    )
+}
+
+impl Panel {
+    fn paste_option(&self, cx: &App) -> Option<(&'static str, &'static str)> {
+        #[cfg(target_os = "linux")]
+        {
+            let x11 = if self.history {
+                self.model.read(cx).windows[0]
+                    .as_ref()
+                    .and_then(|(_, weak)| weak.upgrade())
+                    .is_some_and(|p| p.read(cx).desktop.is_some())
+            } else {
+                self.desktop.is_some()
+            };
+            if x11 {
+                return Some(("paste", "Ctrl+Alt+V"));
+            }
+            if sway::available() {
+                return Some(("sway_paste", "Sway · zhifan --summon"));
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.model.read(cx).shortcut {
+            return Some(("native_paste", zhifan_native::SHORTCUT));
+        }
+        None
+    }
+
+    pub(super) fn settings_view(
+        &self,
+        btn: impl Fn(&str, Command) -> Div,
+        palette: Palette,
+        msg: &str,
+        w: &Window,
+        cx: &App,
+    ) -> Div {
+        use Tab::*;
+        let Palette {
+            accent,
+            muted,
+            card,
+            edge,
+            surface,
+        } = palette;
+        let m = self.model.read(cx);
+        let db = &m.db;
+        let size = w.viewport_size();
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let wide = width >= 1000. && height >= 510.;
+        let narrow = width < 580.;
+        let danger = if m.theme() == 0 { 0xc52e44 } else { 0xff9baf };
+        let row = || div().flex().items_center().flex_wrap().gap_1();
+        let help = |text: &str| {
+            div()
+                .text_color(rgb(muted))
+                .text_size(px(13.))
+                .child(text.to_owned())
+        };
+        let selected = |text: &str, cmd, active| {
+            btn(text, cmd).when(active, |s| {
+                s.bg(rgba((accent << 8) | 0x21))
+                    .text_color(rgb(accent))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+        };
+        let link = |text: &str, cmd| {
+            btn(text, cmd)
+                .bg(rgb(card))
+                .text_color(rgb(accent))
+                .border_1()
+                .border_color(rgba(edge))
+        };
+        let group = |title: &str| {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .flex_none()
+                .gap_1()
+                .when(wide, |s| {
+                    s.rounded_xl()
+                        .border_1()
+                        .border_color(rgba(edge))
+                        .bg(gradient(surface.0, surface.1))
+                        .p_5()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.to_string()),
+                        )
+                })
+        };
+        let label = |title: &str| {
+            div()
+                .w(px(if narrow { 68. } else { 88. }))
+                .text_color(rgb(muted))
+                .child(title.to_owned())
+        };
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .max_w(px(1032.))
+            .mx_auto()
+            .gap_2()
+            .when(wide, |s| s.py_4().px_3().gap_4());
+        if let Some(plan) = &self.pending {
+            let (question, explain, button) = match plan.action() {
+                "clear" => (
+                    format!("永久删除 {} 条未收藏记录？", plan.count()),
+                    "图片、共享文本和关联草稿也会删除。收藏记录保留，此操作无法撤销。",
+                    "确认清空",
+                ),
+                "revoke" => (
+                    format!("撤销全部 {} 条 MCP 共享？", plan.count()),
+                    "本地记录会保留，客户端已读取的副本无法收回。",
+                    "确认撤销",
+                ),
+                days => (
+                    format!("仅保留最近 {days} 天的未收藏记录？"),
+                    "立即删除过期记录及关联草稿，以后按此期限自动清理。收藏记录不受影响。",
+                    "确认并应用",
+                ),
+            };
+            return root.child(
+                div()
+                    .id("cleanup")
+                    .overflow_y_scroll()
+                    .max_h_full()
+                    .w(px(500.))
+                    .max_w_full()
+                    .m_auto()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(gradient(surface.0, surface.1))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
+                    .when(!matches!(plan.action(), "clear" | "revoke"), |s| {
+                        s.child(format!("本次将删除 {} 条记录", plan.count()))
+                    })
+                    .child(help(explain).my_2())
+                    .child(
+                        row()
+                            .child(btn("取消", CancelCleanup))
+                            .child(btn(button, ConfirmCleanup).text_color(rgb(danger))),
+                    ),
+            );
+        }
+        let tabs = [
+            ("外观", Appearance),
+            ("记录", Recording),
+            ("数据", Storage),
+            ("共享", Sharing),
+        ];
+        root = root.child(
+            row()
+                .flex_none()
+                .child(btn("‹ 返回", Back))
+                .when(wide, |s| {
+                    s.child(img(m.icon.clone()).size(px(27.))).child(
+                        div()
+                            .ml_1()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(21.))
+                            .child("知返设置"),
+                    )
+                })
+                .when(!wide, |s| {
+                    s.children(
+                        tabs.into_iter()
+                            .map(|(name, t)| selected(name, Section(t), self.section == t)),
+                    )
+                })
+                .child(div().flex_1())
+                .when(!narrow, |s| {
+                    s.child(help(if m.recording {
+                        "● 正在记录"
+                    } else {
+                        "已暂停记录"
+                    }))
+                })
+                .child(btn(if narrow { "退出" } else { "退出知返" }, Quit).text_color(rgb(muted))),
+        );
+        if !msg.is_empty() {
+            root = root.child(help(msg).text_color(rgb(accent)))
+        }
+        let mut page = div()
+            .id(("settings", self.section as usize))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        let options = |title: &str, key: &'static str, items: &[(&'static str, &'static str)]| {
+            let current = db.setting(key).unwrap_or_else(|| items[0].0.into());
+            row()
+                .child(label(title))
+                .children(items.iter().map(|&(value, name)| {
+                    let command = if key == "retention" && value != "forever" {
+                        Cleanup(value)
+                    } else {
+                        Set(key, value)
+                    };
+                    selected(name, command, current == value)
+                }))
+        };
+        let appearance = || {
+            let mut area = group("外观与停靠");
+            let horizontal = !wide && width >= 850.;
+            let mut previews = None;
+            if horizontal || height >= 460. {
+                let dock = dock::Dock::load(db);
+                let theme = m.theme();
+                previews = Some(
+                    row().justify_between().children(
+                        ["雾白", "浮岛", "夜航"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                btn("", Set("theme", name))
+                                    .p_1()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap_1()
+                                    .border_1()
+                                    .border_color(if i == theme { rgb(accent) } else { rgba(edge) })
+                                    .when(i == theme, |s| {
+                                        s.bg(rgba((accent << 8) | 0x18)).text_color(rgb(accent))
+                                    })
+                                    .child(miniature(i, &dock))
+                                    .child(name)
+                            }),
+                    ),
+                );
+                if !horizontal {
+                    area = area.child(previews.take().unwrap());
+                }
+            } else {
+                area = area.child(options(
+                    "主题",
+                    "theme",
+                    &[("雾白", "雾白"), ("浮岛", "浮岛"), ("夜航", "夜航")],
+                ));
+            }
+            let controls = area
+                .child(options(
+                    "停靠位置",
+                    "edge",
+                    &[
+                        ("底部", "底部"),
+                        ("顶部", "顶部"),
+                        ("左侧", "左侧"),
+                        ("右侧", "右侧"),
+                    ],
+                ))
+                .child(options(
+                    "面板厚度",
+                    "ratio",
+                    &[("0.29", "29%"), ("0.22", "22%"), ("0.35", "35%")],
+                ))
+                .child(options(
+                    "沿边长度",
+                    "length",
+                    &[("1.0", "100%"), ("0.8", "80%"), ("0.6", "60%")],
+                ))
+                .when(wide || height >= 510., |s| {
+                    s.child(help("调整会即时应用到快捷面板。小屏幕会保留最小操作区域。"))
+                });
+            if let Some(previews) = previews {
+                row()
+                    .justify_center()
+                    .gap_8()
+                    .child(previews)
+                    .child(controls)
+            } else {
+                controls
+            }
+        };
+        let recording = || {
+            let recent = db.setting("repeat").as_deref() == Some("recent");
+            let mut area=group("记录与粘贴")
+                .child(row().child(label("自动记录")).child(link(if m.recording{"暂停记录"}else{"开启记录"},Record)))
+                .child(help("仅本次运行有效。复制的文本和 PNG 将明文保存在本机，复制密码前请暂停。"))
+                .child(options("重复内容","repeat",&[("new","新增记录"),("recent","移到最前")]))
+                .when(recent,|s|s.child(help("检查最近 100 条，更新时间并重新计算保留天数。已共享文本会显示新时间，共享截止时间不变。")));
+            if let Some((key, shortcut)) = self.paste_option(cx) {
+                area = area
+                    .child(options(
+                        "唤醒后",
+                        key,
+                        &[("off", "只复制"), ("on", "直接粘贴")],
+                    ))
+                    .child(help(&format!(
+                        "{shortcut} 唤醒快捷面板后生效。无法确认目标窗口时请手动粘贴。"
+                    )));
+            } else {
+                area = area.child(help("当前没有可用的全局快捷键，选择内容后请手动粘贴。"))
+            }
+            area
+        };
+        let storage = || {
+            group("数据与备份")
+                .child(options(
+                    "未收藏",
+                    "retention",
+                    &[
+                        ("forever", "永久"),
+                        ("7", "7 天"),
+                        ("30", "30 天"),
+                        ("90", "90 天"),
+                    ],
+                ))
+                .child(
+                    row()
+                        .child(label("本地备份"))
+                        .child(link("导入 JSON", Archive(true)))
+                        .child(link("导出 JSON", Archive(false))),
+                )
+                .child(help(
+                    "备份为明文，包含正文、图片、标签和收藏，不包含设置、草稿和共享授权。",
+                ))
+                .child(row().child(btn("清空未收藏", Cleanup("clear")).text_color(rgb(danger))))
+        };
+        let sharing = || {
+            let on = db.setting("mcp").as_deref() == Some("on");
+            group("MCP 共享")
+                .child(row().child(label("本机服务")).child(selected("关闭",Mcp(false),!on)).child(selected("启用",Mcp(true),on)))
+                .child(help("仅提供手动授权的文本。所有连接本机数据库的 MCP 客户端都能读取。关闭服务会隐藏记录，重新启用时有效授权仍可用。"))
+                .child(row().child(label("启动参数")).child(div().font_family("monospace").child("--mcp")))
+                .child(row().child(btn("撤销全部共享",Cleanup("revoke")).text_color(rgb(danger))))
+        };
+        if wide {
+            let column = || div().flex().flex_col().gap_4().min_w_0().flex_1();
+            page = page.child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .items_start()
+                    .child(column().child(appearance()).child(storage()))
+                    .child(column().child(recording()).child(sharing())),
+            );
+        } else {
+            page = page.child(match self.section {
+                Appearance => appearance(),
+                Recording => recording(),
+                Storage => storage(),
+                Sharing => sharing(),
+            });
+        }
+        root.child(page)
+    }
+}

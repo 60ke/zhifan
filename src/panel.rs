@@ -1,6 +1,7 @@
 mod picker;
 mod pictures;
 mod selection;
+mod settings;
 use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
@@ -23,6 +24,7 @@ enum Command {
     Starred,
     ShowHistory,
     Settings,
+    Section(settings::Tab),
     SaveClipboard,
     Record,
     Close,
@@ -103,12 +105,13 @@ pub struct Panel {
     preview: Option<(i64, String, bool)>,
     span: f32,
     settings: bool,
+    section: settings::Tab,
     search: Entity<InputState>,
     tags: Entity<InputState>,
     editing: Option<Editor>,
     recoverable: [bool; 2],
     archiving: bool,
-    pending: Option<&'static str>,
+    pending: Option<zhifan::cleanup::Plan>,
     images: pictures::Pictures,
     ids: Vec<i64>,
     cards: std::collections::HashMap<i64, Clip>,
@@ -267,6 +270,7 @@ impl Panel {
             preview: None,
             span: 0.,
             settings: false,
+            section: settings::Tab::Appearance,
             search,
             tags,
             editing: None,
@@ -945,7 +949,7 @@ impl Panel {
                 .into();
             }
             Cleanup(value) => {
-                self.pending = Some(value);
+                self.pending = Some(db.preview_cleanup(value)?);
                 return Ok(());
             }
             CancelCleanup => {
@@ -953,13 +957,19 @@ impl Panel {
                 return Ok(());
             }
             ConfirmCleanup => {
-                if let Some(value) = self.pending.take() {
-                    self.message = if value == "revoke" {
-                        format!("已撤销 {} 条共享", db.revoke_all()?)
+                if let Some(plan) = self.pending.take() {
+                    let action = plan.action();
+                    let count = db.confirm_cleanup(plan)?;
+                    self.message = if action == "revoke" {
+                        format!("已撤销 {count} 条共享")
                     } else {
-                        format!("已清理 {} 条", db.cleanup(Some(value))?)
-                    }
+                        format!("已清理 {count} 条记录")
+                    };
                 }
+            }
+            Section(tab) => {
+                self.section = tab;
+                return Ok(());
             }
             Mcp(on) => db.set("mcp", if on { "on" } else { "off" })?,
             Set(key, value) => {
@@ -1027,9 +1037,11 @@ impl Panel {
                     }
                     db.forget_draft(&editor.original)?;
                 }
+                if self.pending.take().is_some() {
+                    return Ok(());
+                }
                 self.review = None;
                 self.preview = None;
-                self.pending = None;
                 self.settings = false;
                 self.editing = None
             }
@@ -1307,7 +1319,7 @@ impl Render for Panel {
                         p.trigger(a, w, cx);
                     }),
                 )
-                .child(label.to_owned())
+                .when(!label.is_empty(), |s| s.child(label.to_owned()))
         };
         let line = || div().flex().items_center().gap_1();
         let root = div()
@@ -1619,149 +1631,14 @@ impl Render for Panel {
             });
         }
         if self.settings {
-            let mcp = m.db.setting("mcp").as_deref() == Some("on");
-            let mut page = div()
-                .id("settings")
-                .overflow_y_scroll()
-                .flex_1()
-                .p_2()
-                .child(
-                    line()
-                        .child(btn("‹ 返回", Back))
-                        .child("知返设置")
-                        .child(btn("退出知返", Quit))
-                        .child(msg.clone()),
-                );
-            page = page.child(
-                line()
-                    .flex_wrap()
-                    .child(btn("导入 JSON", Archive(true)))
-                    .child(btn("导出 JSON", Archive(false)))
-                    .child("明文备份 · 不包含设置与共享授权"),
-            );
-            if let Some(action) = self.pending {
-                let prompt = match action {
-                    "clear" => "将永久删除所有未收藏记录，包括图片和已共享的文本。".into(),
-                    "revoke" => "撤销全部 MCP 共享？客户端已保存的内容无法收回。".into(),
-                    days => format!("立即永久删除超过 {days} 天的未收藏记录，并按此期限自动清理。"),
-                };
-                return root.child(
-                    page.child(prompt).child(
-                        line()
-                            .child(btn("取消", CancelCleanup))
-                            .child(btn("确认执行", ConfirmCleanup).text_color(rgb(0xe04248))),
-                    ),
-                );
-            }
-            #[cfg(target_os = "linux")]
-            if !self.history {
-                let (key, label) = if self.desktop.is_some() {
-                    ("paste", "Ctrl+Alt+V 唤醒")
-                } else {
-                    ("sway_paste", "Sway · zhifan --summon")
-                };
-                let enabled = m.db.setting(key).as_deref() == Some("on");
-                page = page.child(if self.desktop.is_some() || sway::available() {
-                    line().flex_wrap().child(label).child(btn(
-                        if enabled {
-                            "关闭直接粘贴"
-                        } else {
-                            "启用直接粘贴"
-                        },
-                        Set(key, if enabled { "off" } else { "on" }),
-                    ))
-                } else {
-                    line().child("快捷键不可用 · 手动复制")
-                });
-            }
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            if !self.history {
-                let enabled = m.db.setting("native_paste").as_deref() == Some("on");
-                page = page.child(if m.shortcut {
-                    line().flex_wrap().child(zhifan_native::SHORTCUT).child(btn(
-                        if enabled {
-                            "关闭直接粘贴"
-                        } else {
-                            "启用直接粘贴"
-                        },
-                        Set("native_paste", if enabled { "off" } else { "on" }),
-                    ))
-                } else {
-                    line().child("快捷键注册失败 · 手动复制")
-                });
-            }
-            for (title, key, items) in [
-                ("主题", "theme", &["雾白", "浮岛", "夜航"][..]),
-                ("停靠位置", "edge", &["底部", "顶部", "左侧", "右侧"]),
-                ("面板厚度", "ratio", &["0.29", "0.22", "0.35"]),
-                ("沿边长度", "length", &["1.0", "0.8", "0.6"]),
-                ("自动记录遇到重复", "repeat", &["new", "recent"]),
-            ] {
-                let current = m.db.setting(key).unwrap_or_else(|| items[0].into());
-                page = page.child(line().flex_wrap().child(title).children(items.iter().map(
-                    |&v| {
-                        btn(
-                            match v {
-                                "new" => "新增记录",
-                                "recent" => "移到最前（最近 100 条）",
-                                "0.29" => "29%",
-                                "0.22" => "22%",
-                                "0.35" => "35%",
-                                "1.0" => "100%",
-                                "0.8" => "80%",
-                                "0.6" => "60%",
-                                _ => v,
-                            },
-                            Set(key, v),
-                        )
-                        .when(current == v, |s| s.bg(rgb(card)).text_color(rgb(accent)))
-                    },
-                )));
-            }
-            if m.db.setting("repeat").as_deref() == Some("recent") {
-                page=page.child(div().text_size(px(12.)).text_color(rgb(muted)).child("移到最前会更新记录时间，重新计算保留天数。已共享的文本会显示新时间，共享截止时间不变。"));
-            }
-            let retention =
-                m.db.setting("retention")
-                    .unwrap_or_else(|| "forever".into());
-            page = page.child(
-                line()
-                    .flex_wrap()
-                    .child("未收藏记录")
-                    .children(
-                        [
-                            ("forever", "永久"),
-                            ("7", "7 天"),
-                            ("30", "30 天"),
-                            ("90", "90 天"),
-                        ]
-                        .into_iter()
-                        .map(|(value, name)| {
-                            btn(
-                                name,
-                                if value == "forever" {
-                                    Set("retention", value)
-                                } else {
-                                    Cleanup(value)
-                                },
-                            )
-                            .when(retention == value, |s| {
-                                s.bg(rgb(card)).text_color(rgb(accent))
-                            })
-                        }),
-                    )
-                    .child(btn("清空未收藏", Cleanup("clear"))),
-            );
-            return root.child(
-                page.child(
-                    line()
-                        .flex_wrap()
-                        .child(btn(if mcp { "关闭 MCP" } else { "启用 MCP" }, Mcp(!mcp)))
-                        .child(btn("撤销全部共享",Cleanup("revoke")))
-                        .child("本机 stdio · 只读手动共享的文本，所有本机客户端可查。"),
-                )
-                .child("开启记录后，本次运行中新复制的文本与 PNG 将明文保存到本地，包括可能的敏感信息。"),
-            );
+            let palette = settings::Palette {
+                accent,
+                muted,
+                card,
+                edge,
+                surface,
+            };
+            return root.child(self.settings_view(btn, palette, msg, w, cx));
         }
         if let Some(editor) = &self.editing {
             let actions = match editor.prompt {

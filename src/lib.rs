@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod batch;
 pub mod capture;
+pub mod cleanup;
 pub mod edit;
 mod recovery;
 pub mod search;
@@ -163,50 +164,6 @@ impl History {
         self.0
             .execute("UPDATE clips SET favorite=NOT favorite WHERE id=?", [id])?;
         Ok(())
-    }
-    // Retention is opt-in and never deletes favorites. Keep image data and metadata atomic.
-    pub fn expire(&self) -> Result<usize> {
-        match self.setting("retention").as_deref() {
-            Some("7" | "30" | "90") => self.cleanup(None),
-            _ => Ok(0),
-        }
-    }
-    pub fn cleanup(&self, policy: Option<&str>) -> Result<usize> {
-        let tx = self.0.unchecked_transaction()?;
-        if let Some(days) = policy
-            && days != "clear"
-        {
-            ensure!(
-                matches!(days, "forever" | "7" | "30" | "90"),
-                "无效保留期限"
-            );
-            self.set("retention", days)?;
-        }
-        let seconds = if policy == Some("clear") {
-            -1
-        } else {
-            match self.setting("retention").as_deref() {
-                Some("7") => 7 * 86400,
-                Some("30") => 30 * 86400,
-                Some("90") => 90 * 86400,
-                _ => {
-                    tx.commit()?;
-                    return Ok(0);
-                }
-            }
-        };
-        let count = tx.execute(
-            "DELETE FROM clips WHERE favorite=0 AND (?1<0 OR created<unixepoch()-?1)",
-            [seconds],
-        )?;
-        if count > 0 {
-            tx.execute(
-                "DELETE FROM images WHERE NOT EXISTS(SELECT 1 FROM clips WHERE clips.id=images.id)",
-                [],
-            )?;
-        }
-        tx.commit()?;
-        Ok(count)
     }
     pub fn delete(&self, id: i64) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;

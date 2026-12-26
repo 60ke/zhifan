@@ -10,7 +10,7 @@ Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原�
 
 ![Linux X11 实测](design/runtime.png)
 
-[全部历史](design/runtime-history.png) · [多选整理](design/runtime-selection.png) · [浮岛实测](design/runtime-island.png) · [夜航实测](design/runtime-night.png) · [右侧栏实测](design/runtime-side.png) · [双窗口停靠设置](design/runtime-dock.png)
+[全部历史](design/runtime-history.png) · [多选整理](design/runtime-selection.png) · [浮岛实测](design/runtime-island.png) · [夜航实测](design/runtime-night.png) · [右侧栏实测](design/runtime-side.png) · [历史窗口设置](design/runtime-settings.png) · [快捷面板设置](design/runtime-settings-compact.png)
 
 ### 三款主题设计目标
 
@@ -32,13 +32,14 @@ cargo run --locked
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
 - 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。也可以[组合标签和关键词](#搜索正文与标签)。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
 - 在[筛选结果](design/runtime-results.png)点「定位」，或在列表和预览中按 L，可在当前窗口的[完整历史](design/runtime-location.png)查看同一条记录前后的内容。定位不会写入剪贴板。按 Esc 或点「返回结果」可恢复关键词、收藏和类型条件，并重新选中原记录。新搜索会结束定位。原记录已删除或不再匹配时，请先重新选择再按回车。
+- 历史窗口足够宽时，设置分两栏展示。快捷面板和窄窗口通过「外观」「记录」「数据」「共享」切换。外观缩略图以 16∶9 屏幕示意停靠位置和尺寸，实际效果以当前屏幕为准。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。在面板或历史窗口中打开设置，都可以调整浮动面板。厚度可选 22%、29%（默认）和 35%，沿边长度可选 60%、80% 和 100%（默认）。缩短后沿屏幕边缘居中，小屏幕会限制最小尺寸以保留操作区。
 - X11 和 Sway 支持即时停靠。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
-- 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片和共享文本，收藏不受影响。SQLite 可能会保留已释放的文件空间供后续复用。
+- 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片、共享文本和关联草稿，收藏不受影响。手动清空、缩短保留期限或撤销全部共享前会显示受影响的数量。按 Esc 可返回设置。确认期间数据库如有变更，知返会取消本次操作，请重新核对。SQLite 可能会保留已释放的文件空间供后续复用。
 
 ### 重复复制
 
-「设置」中的「自动记录遇到重复」默认选「新增记录」。连续相同的内容仍会跳过。比如依次复制 A、B、A，默认保留三条。选择「移到最前（最近 100 条）」后，最近的 A 会移到 B 前面，只保留两条。
+「设置」中的「重复内容」默认选「新增记录」。连续相同的内容仍会跳过。比如依次复制 A、B、A，默认保留三条。选择「移到最前」后，知返会检查最近 100 条记录，最近的 A 会移到 B 前面，只保留两条。
 
 - 只检查最新 100 条，不批量合并已有记录。多个副本匹配时，只移动最新的有效副本。文本逐字节比较，空格、换行和大小写都要相同。PNG 比对原始文件字节，画面相同但编码不同的图片仍分别保存。
 - 移动会更新记录时间并重新计算保留天数。记录编号、收藏、标签、图片说明及共享截止时间不变。已共享文本的更新时间会对获授权的 MCP 客户端可见。已超出保留期的未收藏记录不会因重复复制而恢复共享。
@@ -133,7 +134,7 @@ cargo run --locked
 
 开启记录后，每 500 毫秒检查系统剪贴板版本。内容没有变化时不会反复读取大图片。仅处理 GPUI 能识别的文本和 PNG，快速连续复制可能漏记。快捷键注册冲突时，主面板设置中会显示提示。用 Esc 收起面板，关闭最后一个窗口会结束进程。
 
-默认只复制。从其他应用用快捷键唤醒、松开组合键并选中记录后，知返尝试返回原应用。主面板设置可开启直接粘贴。发送 Ctrl+V 或 ⌘V 前复查目标窗口、剪贴板版本和内容，切换窗口、进入设置或无法核实时请手动粘贴。Windows 的权限隔离可能阻止向管理员窗口发送按键。macOS 直接粘贴需要在系统设置的「隐私与安全性 → 辅助功能」中授权，并且目标应用需支持窗口识别。知返不会自动请求授权。
+默认只复制。从其他应用用快捷键唤醒、松开组合键并选中记录后，知返尝试返回原应用。快捷面板和历史窗口均可在设置的「唤醒后」一栏开启直接粘贴。发送 Ctrl+V 或 ⌘V 前复查目标窗口、剪贴板版本和内容，切换窗口、进入设置或无法核实时请手动粘贴。Windows 的权限隔离可能阻止向管理员窗口发送按键。macOS 直接粘贴需要在系统设置的「隐私与安全性 → 辅助功能」中授权，并且目标应用需支持窗口识别。知返不会自动请求授权。
 
 已在 Linux 交叉编译 Windows GNU 调试版并检查图标资源。GPUI 的 Windows 调试版依赖构建目录里的着色器，分发时请在 Windows 上打 release 包。macOS 已对原生模块执行 Apple Silicon 目标的编译检查。两端都尚未在原生桌面实测，打包脚本也需在对应系统上验证。
 
@@ -181,7 +182,7 @@ zhifan --import "$HOME/pasto-export.json"
 | Enter、单击卡片、Alt+数字 | 复制所选项或当前视口对应的卡片 |
 | Esc | 逐级退出预览、编辑或输入，最后收起面板 |
 
-X11 默认只复制。要直接粘贴，请在主面板设置中启用，再从目标应用按 Ctrl+Alt+V 唤醒，松开组合键后选择内容。知返尝试恢复原窗口焦点，通过 XTEST 发送 Ctrl+V。仅适用于使用此快捷键的应用，不适用于需要 Ctrl+Shift+V 的终端。无法确认焦点或目标已关闭时请手动粘贴。通过普通点击打开的窗口和独立历史窗口只复制。使用 RandR 1.5 时会在唤醒时尝试跟随鼠标所在显示器，窗口管理器可能覆盖指定位置。
+X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启用，再从目标应用按 Ctrl+Alt+V 唤醒，松开组合键后选择内容。知返尝试恢复原窗口焦点，通过 XTEST 发送 Ctrl+V。仅适用于使用此快捷键的应用，不适用于需要 Ctrl+Shift+V 的终端。无法确认焦点或目标已关闭时请手动粘贴。通过普通点击打开的窗口和独立历史窗口只复制。使用 RandR 1.5 时会在唤醒时尝试跟随鼠标所在显示器，窗口管理器可能覆盖指定位置。
 
 ## MCP
 
@@ -221,6 +222,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
