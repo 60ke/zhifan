@@ -10,7 +10,7 @@ Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原�
 
 ![Linux X11 实测](design/runtime.png)
 
-[浮岛实测](design/runtime-island.png) · [夜航实测](design/runtime-night.png) · [右侧栏实测](design/runtime-side.png)
+[全部历史](design/runtime-history.png) · [多选整理](design/runtime-selection.png) · [浮岛实测](design/runtime-island.png) · [夜航实测](design/runtime-night.png) · [右侧栏实测](design/runtime-side.png)
 
 ### 三款主题设计目标
 
@@ -32,6 +32,16 @@ cargo run --locked
 - 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。在界面输入 `#设计 #客户 登录页`，查找同时有两个标签、正文或标签包含「登录页」的记录。开头最多识别 16 个标签，其余内容作为连续关键词。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。X11 和 Sway 的主面板设置可即时调整位置和尺寸。其他环境或在历史窗口修改设置后可重启应用。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片和共享文本，收藏不受影响。SQLite 可能会保留已释放的文件空间供后续复用。
+
+### 批量整理
+
+在「全部历史」点「多选」，或按住 Ctrl（macOS 可用 ⌘）点一条记录。单击切换选中状态，按住 Shift 再点另一条可以连续选择。宽窗口单行显示内容、标签、时间和操作，窄窗口自动换为双行。快捷面板保持单击复制。
+
+- 列表聚焦时，Ctrl+A 或 ⌘A 全选当前搜索结果，再按一次清空选择。修改筛选条件会退出多选。全选后收到的新记录不会自动选中。
+- 多选时用方向键移动，空格切换选择，Shift+空格连续选择。按 T 整理标签，回车添加，或点击「移除标签」。只撤销实际修改了标签的条目的 MCP 共享。
+- F 收藏，Shift+F 取消收藏。批量操作仅提供撤销共享，新增共享仍需逐条授权。
+- Delete 打开永久删除确认，必须点击确认按钮才执行。选中的收藏和图片也会删除。Esc 取消当前操作，再按一次退出多选。
+- 一次批量修改在同一个事务内执行。任一条写入失败时整批回滚。
 
 ### 大容量历史记录
 
@@ -124,6 +134,8 @@ Linux X11 虚拟桌面验证了文本采集、标签、搜索、小型 PNG 回�
 # 在隔离的 24 位色深 Xvfb 中
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
+# 批量操作测试使用 1920×1080 的隔离桌面
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/manual.py target/debug/zhifan

@@ -2,6 +2,10 @@
 
 以下为概念设计。请对照[实测界面](runtime.png)查看开发进度。图标原稿见 [B0](B0.png)，应用内使用[手绘矢量版](../assets/zhifan.svg)。
 
+## 历史窗口实测
+
+[单行列表](runtime-history.png) · [多选整理](runtime-selection.png)
+
 ## 初选
 
 - [纸色](paper.png)

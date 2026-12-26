@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod batch;
 pub mod search;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};

@@ -1,0 +1,114 @@
+"""Exercise history selection on an isolated 1920x1080 Xvfb, using only synthetic rows."""
+
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from Xlib import XK, X, display
+from Xlib.ext import xtest
+
+if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
+    sys.exit("Requires a private Xvfb display")
+d = display.Display()
+
+
+def key(*names):
+    codes = [d.keysym_to_keycode(XK.string_to_keysym(k)) for k in names]
+    for c in codes:
+        xtest.fake_input(d, X.KeyPress, c)
+    for c in reversed(codes):
+        xtest.fake_input(d, X.KeyRelease, c)
+    d.sync()
+    time.sleep(0.15)
+
+
+def click(window, x, y):
+    g = window.get_geometry()
+    xtest.fake_input(d, X.MotionNotify, x=g.x + x, y=g.y + y)
+    d.sync()
+    time.sleep(0.1)
+    xtest.fake_input(d, X.ButtonPress, 1)
+    xtest.fake_input(d, X.ButtonRelease, 1)
+    d.sync()
+    time.sleep(0.25)
+
+
+def check(path):
+    def rows():
+        with sqlite3.connect(path) as db:
+            return db.execute(
+                "SELECT id,tags,favorite,shared FROM clips ORDER BY id"
+            ).fetchall()
+
+    time.sleep(1.7)
+    history = next(
+        w
+        for w in d.screen().root.query_tree().children
+        if w.get_geometry().width == 1200
+    )
+    assert history.get_geometry().height == 864
+    history.configure(stack_mode=X.Above)
+    history.set_input_focus(X.RevertToParent, X.CurrentTime)
+    d.sync()
+    time.sleep(0.35)
+    click(history, 30, 61)
+    click(history, 200, 110)
+    key("Down")
+    key("Shift_L", "space")
+    key("t")
+    key("u")
+    key("x")
+    key("Return")
+    time.sleep(0.45)
+    assert rows() == [(1, "test", 0, 1), (2, "test ux", 0, 0), (3, "test ux", 0, 0)], (
+        rows()
+    )
+    key("Control_L", "a")
+    key("f")
+    time.sleep(0.45)
+    assert all(row[2] for row in rows())
+    key("Control_L", "a")
+    key("Delete")
+    key("Escape")
+    assert len(rows()) == 3
+    key("Escape")
+    key("slash")
+    key("u")
+    key("x")
+    key("Escape")
+    time.sleep(0.45)
+    key("Control_L", "a")
+    key("Delete")
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO clips(body,tags) VALUES('new','ux')")
+    time.sleep(1.3)
+    click(history, 449, 450)
+    time.sleep(0.4)
+    assert rows() == [(1, "test", 1, 1), (4, "ux", 0, 0)], rows()
+    print(
+        "Batch: range, tags, share revocation, favorites, cancel, filtered deletion with concurrent insertion OK"
+    )
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "zhifan" / "history.db"
+    path.parent.mkdir()
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+        CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT,tags TEXT DEFAULT '',favorite INTEGER DEFAULT 0,shared INTEGER DEFAULT 0,created INTEGER DEFAULT (unixepoch()));
+        INSERT INTO clips(body,tags,shared) VALUES('one','test',1),('two','test',1),('three','test',1);
+        """)
+    env = dict(os.environ, XDG_DATA_HOME=tmp)
+    env.pop("WAYLAND_DISPLAY", None)
+    app = subprocess.Popen([sys.argv[1], "--history"], env=env)
+    try:
+        check(path)
+        assert app.poll() is None
+    finally:
+        app.terminate()
+        app.wait(timeout=5)
+        d.close()

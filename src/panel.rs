@@ -1,10 +1,13 @@
 mod pictures;
+mod selection;
 use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
     Sizable,
     input::{Input, InputEvent, InputState},
 };
+use selection::{Action as Bulk, Mode, Selection};
+use zhifan::batch::Change;
 use zhifan::{
     Clip,
     search::{Filter as Kind, Search},
@@ -12,6 +15,7 @@ use zhifan::{
 
 #[derive(Clone, Copy)]
 enum Command {
+    Manage(Bulk),
     Home,
     Starred,
     ShowHistory,
@@ -39,6 +43,7 @@ enum Command {
 }
 
 pub struct Panel {
+    selection: Selection,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     native_target: Option<zhifan_native::Target>,
     model: Entity<Model>,
@@ -92,6 +97,12 @@ impl Panel {
         search.update(cx, |s, cx| s.set_value(query, w, cx));
         let body = cx.new(|cx| InputState::new(w, cx).multi_line(true).rows(4));
         let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
+        cx.subscribe_in(&tags, w, |p, _, event, w, cx| {
+            if p.selection.mode == Mode::Tags && matches!(event, InputEvent::PressEnter { .. }) {
+                p.manage(Bulk::Apply(Change::AddTags), w, cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
             InputEvent::Change => {
                 p.message.clear();
@@ -101,6 +112,10 @@ impl Panel {
                 p.refresh(w, cx)
             }
             InputEvent::PressEnter { .. } => {
+                if p.selection.mode != Mode::Off {
+                    p.focus.focus(w);
+                    return;
+                }
                 if p.searching.is_some() {
                     p.submit = Some(std::time::Instant::now());
                 } else if let Some(&id) = p.ids.first() {
@@ -139,6 +154,7 @@ impl Panel {
         .detach();
         cx.on_release(|p, cx| p.images.release(cx)).detach();
         let mut p = Self {
+            selection: Selection::default(),
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             native_target: None,
             #[cfg(target_os = "linux")]
@@ -447,6 +463,7 @@ impl Panel {
         };
         let changed = self.criteria != criteria;
         if changed {
+            self.selection.reset();
             self.ids.clear();
             self.cards.clear();
             self.preview = None;
@@ -493,9 +510,11 @@ impl Panel {
                             p.offset = (p.offset + shift).max(0.);
                             p.target = (p.target + shift).max(0.);
                         }
+                        p.selection.reconcile(&ids);
                         p.ids = ids;
                     }
                     Err(e) => {
+                        p.selection.reset();
                         p.ids.clear();
                         p.selected = 0;
                         p.message = format!("读取历史失败 · {e}");
@@ -669,7 +688,7 @@ impl Panel {
                 }
                 return Ok(());
             }
-            Edit(..) | Close | Quit | Archive(_) => unreachable!(),
+            Manage(_) | Edit(..) | Close | Quit | Archive(_) => unreachable!(),
         }
         model.update(cx, |_, cx| cx.notify());
         Ok(())
@@ -725,6 +744,23 @@ impl Panel {
         .detach();
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.mode == Mode::Saving {
+            return;
+        }
+        if let Manage(action) = a {
+            self.manage(action, w, cx);
+            return;
+        }
+        if self.selection.mode != Mode::Off {
+            match a {
+                Copy(id) => {
+                    self.manage(Bulk::Toggle(id, false), w, cx);
+                    return;
+                }
+                Jump(_) => (),
+                _ => self.selection.reset(),
+            }
+        }
         if let Command::Archive(import) = a {
             self.choose_archive(import, cx)
         } else if let Command::Edit(id, tag) = a {
@@ -855,6 +891,13 @@ impl Render for Panel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
+                if p.selection.mode == Mode::Saving {
+                    return;
+                }
+                if key == "escape" && p.selection.mode != Mode::Off {
+                    p.trigger(Manage(Bulk::Cancel), w, cx);
+                    return;
+                }
                 if key == "escape" {
                     if p.settings || p.editing.is_some() || p.preview.is_some() {
                         p.trigger(Back, w, cx)
@@ -879,6 +922,31 @@ impl Render for Panel {
                     return;
                 }
                 let mods = &e.keystroke.modifiers;
+                if p.history
+                    && p.selection.mode != Mode::Confirm
+                    && p.selection.mode != Mode::Tags
+                    && key == "a"
+                    && (mods.control || mods.platform)
+                    && !e.is_held
+                {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    p.trigger(Manage(Bulk::All), w, cx);
+                    return;
+                }
+                if p.selection.mode == Mode::Confirm || p.selection.mode == Mode::Tags {
+                    return;
+                }
+                if p.selection.mode == Mode::Picking
+                    && !matches!(key, "up" | "down" | "left" | "right" | "home" | "end")
+                {
+                    if !e.is_held
+                        && let Some(action) = p.select_key(key, mods.shift)
+                    {
+                        p.trigger(action, w, cx);
+                    }
+                    return;
+                }
                 if key == "v"
                     && mods.shift
                     && (mods.control || mods.platform)
@@ -932,6 +1000,48 @@ impl Render for Panel {
         let root = root.when(!msg.is_empty() && self.editing.is_some(), |s| {
             s.child(msg.clone())
         });
+        let count = self.selection.ids.len();
+        if matches!(
+            self.selection.mode,
+            Mode::Confirm | Mode::Tags | Mode::Saving
+        ) {
+            let page = div()
+                .m_auto()
+                .w(px(520.))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded_xl()
+                .bg(gradient(surface));
+            let page = match self.selection.mode {
+                Mode::Saving => page.child(format!("正在处理 {count} 条记录…")),
+                Mode::Confirm => page
+                    .child(format!("永久删除选中的 {count} 条记录？"))
+                    .child("包括选中的收藏和图片。删除后无法撤销。")
+                    .child(
+                        line().child(btn("取消", Manage(Bulk::Cancel))).child(
+                            btn("确认永久删除", Manage(Bulk::Apply(Change::Delete)))
+                                .text_color(rgb(0xe04248)),
+                        ),
+                    ),
+                _ => page
+                    .child(format!("整理 {count} 条记录的标签"))
+                    .child(Input::new(&self.tags))
+                    .child("用空格或逗号分隔，修改标签会撤销对应记录的 MCP 共享。")
+                    .child(
+                        line()
+                            .child(btn("取消", Manage(Bulk::Cancel)))
+                            .child(btn("移除标签", Manage(Bulk::Apply(Change::RemoveTags))))
+                            .child(
+                                btn("添加标签", Manage(Bulk::Apply(Change::AddTags)))
+                                    .text_color(rgb(accent)),
+                            ),
+                    ),
+            };
+            return root.child(page.child(msg.clone()));
+        }
         if self.preview.is_none() {
             self.images.close_preview(w);
         }
@@ -1132,6 +1242,7 @@ impl Render for Panel {
         let height = f32::from(size.height);
         let width = f32::from(size.width);
         let compact = self.side || width < 880.;
+        let single_line = self.history && !compact;
         let span = if vertical {
             height - if compact { 92. } else { 56. }
         } else {
@@ -1140,7 +1251,7 @@ impl Render for Panel {
         let span = (span - if self.history { 36. } else { 0. }).max(1.);
         self.span = span;
         let card_h = if vertical {
-            if self.history { 90. } else { 80. }
+            if single_line { 54. } else { 72. }
         } else {
             (height - if compact { 94. } else { 60. }).max(115.)
         };
@@ -1263,23 +1374,52 @@ impl Render for Panel {
                     .child(div().flex_1().min_w_0().truncate().child(msg.clone())),
             )
         }
-        if self.history {
+        if self.selection.mode == Mode::Picking {
             root = root.child(
-                line().children(
-                    [
-                        ("所有类型", Kind::All),
-                        ("文本", Kind::Text),
-                        ("图片", Kind::Images),
-                        ("有标签", Kind::Tagged),
-                        ("已共享", Kind::Shared),
-                    ]
-                    .into_iter()
-                    .map(|(name, kind)| {
-                        btn(name, Filter(kind)).when(kind == self.filter, |s| {
-                            s.bg(rgb(card)).text_color(rgb(accent))
-                        })
-                    }),
-                ),
+                line()
+                    .flex_wrap()
+                    .child(btn("完成", Manage(Bulk::Cancel)))
+                    .child(btn(
+                        if count == total && count > 0 {
+                            "清空选择"
+                        } else {
+                            "全选"
+                        },
+                        Manage(Bulk::All),
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(accent))
+                            .child(format!("已选 {count} / {total}")),
+                    )
+                    .child(btn("标签", Manage(Bulk::Tags)))
+                    .child(btn("收藏", Manage(Bulk::Apply(Change::Favorite(true)))))
+                    .child(btn(
+                        "取消收藏",
+                        Manage(Bulk::Apply(Change::Favorite(false))),
+                    ))
+                    .child(btn("撤销共享", Manage(Bulk::Apply(Change::Revoke))))
+                    .child(btn("删除", Manage(Bulk::AskDelete)).text_color(rgb(0xe04248))),
+            );
+        } else if self.history {
+            root = root.child(
+                line()
+                    .child(btn("多选", Manage(Bulk::Start)).text_color(rgb(accent)))
+                    .children(
+                        [
+                            ("所有类型", Kind::All),
+                            ("文本", Kind::Text),
+                            ("图片", Kind::Images),
+                            ("有标签", Kind::Tagged),
+                            ("已共享", Kind::Shared),
+                        ]
+                        .into_iter()
+                        .map(|(name, kind)| {
+                            btn(name, Filter(kind)).when(kind == self.filter, |s| {
+                                s.bg(rgb(card)).text_color(rgb(accent))
+                            })
+                        }),
+                    ),
             );
         }
         if total == 0 {
@@ -1336,6 +1476,8 @@ impl Render for Panel {
                     .map(|(i, r)| {
                         let id = r.id;
                         let selected = self.selected == i;
+                        let picking = self.selection.mode == Mode::Picking;
+                        let checked = self.selection.ids.contains(&id);
                         let kind = if r.image {
                             "图片"
                         } else if r.body.starts_with("https://") || r.body.starts_with("http://") {
@@ -1366,9 +1508,10 @@ impl Render for Panel {
                                 .text_size(px(12.))
                                 .text_color(rgb(muted))
                                 .child(r.time.clone())
-                                .when(self.history || (!vertical && self.step > 235.), |s| {
-                                    s.child(btn("预览", Preview(id)))
-                                })
+                                .when(
+                                    !picking && (self.history || (!vertical && self.step > 235.)),
+                                    |s| s.child(btn("预览", Preview(id))),
+                                )
                                 .when(!vertical && i - start < 9, |s| {
                                     s.child(
                                         div()
@@ -1429,6 +1572,7 @@ impl Render for Panel {
                             .overflow_hidden()
                             .p_2()
                             .bg(gradient(surface))
+                            .when(checked, |s| s.bg(rgba((accent << 8) | 0x29)))
                             .rounded_xl()
                             .border_1()
                             .border_color(rgba(edge))
@@ -1449,26 +1593,66 @@ impl Render for Panel {
                                     .gap_2()
                                     .mb(px(6.))
                                     .when(i == start, |s| s.mt(shift))
+                                    .when(picking, |s| {
+                                        s.child(
+                                            div()
+                                                .flex_none()
+                                                .size(px(20.))
+                                                .my_auto()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_md()
+                                                .text_center()
+                                                .border_1()
+                                                .border_color(rgb(accent))
+                                                .text_color(rgb(accent))
+                                                .child(if checked { "✓" } else { " " }),
+                                        )
+                                    })
                                     .when_some(self.images.get(id), |s, image| {
                                         s.child(
                                             img(image.clone()).size(px(card_h - 22.)).rounded_md(),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .child(preview().truncate())
+                                    .when(single_line, |s| {
+                                        s.items_center()
                                             .child(
-                                                line()
-                                                    .justify_between()
-                                                    .child(info())
-                                                    .child(tags())
-                                                    .child(tools()),
-                                            ),
-                                    )
+                                                div()
+                                                    .w(px(50.))
+                                                    .flex_none()
+                                                    .text_size(px(12.))
+                                                    .text_color(rgb(muted))
+                                                    .child(kind),
+                                            )
+                                            .child(preview().truncate().min_w_0())
+                                            .child(tags().w(px(155.)).flex_none())
+                                            .child(info().flex_none())
+                                            .when(!picking, |s| {
+                                                s.child(
+                                                    tools().w(px(218.)).flex_none().justify_end(),
+                                                )
+                                            })
+                                    })
+                                    .when(!single_line, |s| {
+                                        s.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .child(preview().truncate())
+                                                .child(
+                                                    line()
+                                                        .justify_between()
+                                                        .child(info().flex_none())
+                                                        .child(tags().min_w_0())
+                                                        .when(!picking, |s| {
+                                                            s.child(tools().flex_none())
+                                                        }),
+                                                ),
+                                        )
+                                    })
                             })
                             .when(!vertical, |s| {
                                 s.w(px(self.step - 10.))
@@ -1491,9 +1675,22 @@ impl Render for Panel {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |p, _, w, cx| {
+                                cx.listener(move |p, e: &MouseDownEvent, w, cx| {
                                     p.selected = i;
-                                    p.trigger(Copy(id), w, cx)
+                                    if p.history
+                                        && (picking
+                                            || e.modifiers.control
+                                            || e.modifiers.platform
+                                            || e.modifiers.shift)
+                                    {
+                                        p.trigger(
+                                            Manage(Bulk::Toggle(id, e.modifiers.shift)),
+                                            w,
+                                            cx,
+                                        );
+                                    } else {
+                                        p.trigger(Copy(id), w, cx)
+                                    }
                                 }),
                             )
                     }),
