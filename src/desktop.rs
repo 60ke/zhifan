@@ -145,9 +145,13 @@ impl Desktop {
         let monitor = monitors
             .monitors
             .iter()
-            .find(|m| {
+            // Offset outputs can leave gaps in the X11 root window.
+            .filter(|m| m.width > 0 && m.height > 0)
+            .min_by_key(|m| {
                 let (x, y) = (i32::from(m.x), i32::from(m.y));
-                mx >= x && my >= y && mx < x + i32::from(m.width) && my < y + i32::from(m.height)
+                let dx = i64::from(mx - mx.clamp(x, x + i32::from(m.width) - 1));
+                let dy = i64::from(my - my.clamp(y, y + i32::from(m.height) - 1));
+                dx * dx + dy * dy
             })
             .ok_or_else(|| anyhow::anyhow!("无法定位显示器"))?;
         let [x, y, width, height] = dock.rect(

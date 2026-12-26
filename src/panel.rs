@@ -543,6 +543,9 @@ impl Panel {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             self.native_target = None;
+            if !self.history {
+                Self::position_native(w, &dock::Dock::load(&self.model.read(cx).db));
+            }
             cx.activate(true);
         }
         #[cfg(target_os = "linux")]
@@ -565,6 +568,7 @@ impl Panel {
         #[cfg(target_os = "linux")]
         if let Some(d) = &mut self.desktop {
             d.cancel();
+            let _ = d.reposition(&dock::Dock::load(&self.model.read(cx).db), w.scale_factor());
             if d.show(w).is_ok() {
                 return;
             }

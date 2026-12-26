@@ -146,7 +146,7 @@ pub fn reposition(
     layout: impl FnOnce(f32, f32) -> [f32; 4],
 ) -> Option<()> {
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
     };
     let raw = window.window_handle().ok()?;
     let raw_window_handle::RawWindowHandle::Win32(handle) = raw.as_raw() else {
@@ -155,7 +155,22 @@ pub fn reposition(
     let hwnd = handle.hwnd.get() as HWND;
     // GPUI owns the valid handle for the duration of this call.
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let mut cursor = std::mem::zeroed();
+        let monitor = if GetCursorPos(&mut cursor) != 0 {
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        };
+        // The GPUI window can still report the previous monitor's scale.
+        let (mut dpi_x, mut dpi_y) = (0, 0);
+        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+            && dpi_x > 0
+        {
+            dpi_x as f32 / 96.
+        } else {
+            scale
+        };
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(monitor, &mut info) == 0 {

@@ -36,7 +36,7 @@ cargo run --locked
 - 在[筛选结果](design/runtime-results.png)点「定位」，或在列表和预览中按 L，可在当前窗口的[完整历史](design/runtime-location.png)查看同一条记录前后的内容。定位不会写入剪贴板。按 Esc 或点「返回结果」可恢复关键词、收藏和类型条件，并重新选中原记录。新搜索会结束定位。原记录已删除或不再匹配时，请先重新选择再按回车。
 - 历史窗口足够宽时，设置分两栏展示。快捷面板和窄窗口通过「外观」「记录」「数据」「共享」切换。外观缩略图以 16∶9 屏幕示意停靠位置和尺寸，实际效果以当前屏幕为准。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。在面板或历史窗口中打开设置，都可以调整浮动面板。厚度可选 22%、29%（默认）和 35%，沿边长度可选 60%、80% 和 100%（默认）。缩短后沿屏幕边缘居中，小屏幕会限制最小尺寸以保留操作区。
-- X11 和 Sway 支持即时停靠。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
+- 每次唤醒快捷面板时，X11、Windows 和 macOS 按鼠标所在屏幕重新计算位置和尺寸，Sway 跟随当前焦点所在的屏幕。历史窗口保持原位。X11 上鼠标若落在错位屏幕间的空隙，面板会选择最近的屏幕。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片、共享文本和关联草稿，收藏不受影响。手动清空、缩短保留期限或撤销全部共享前会显示受影响的数量。按 Esc 可返回设置。确认期间数据库如有变更，知返会取消本次操作，请重新核对。SQLite 可能会保留已释放的文件空间供后续复用。
 
 ### 快速收藏
@@ -339,7 +339,7 @@ python3 tests/archive.py target/debug/zhifan
 xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'ZHIFAN_TEST_DISPLAY="$DISPLAY" python3 tests/x11.py target/debug/zhifan'
 ```
 
-Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到屏幕外控件、进入设置后取消直接粘贴、文本采集、标签、搜索、小型 PNG 回读、快捷键、取消、预览、右侧停靠、文本直接粘贴和目标关闭。在模拟的 D-Bus 托盘宿主验证图标、后台记录、恢复、暂停、重复启动和退出。在无头 Sway 验证原生 Wayland 文本、PNG 后台采集与复制回读、收起和恢复。在嵌套 KWin 6.3.6 验证自动采集与暂停，在嵌套 Mutter 48.7 验证缺少后台协议时停止记录，两者均已验证手动保存文本与 PNG。Sway 验证了模拟激活凭据发送到对应窗口。完整 Plasma 和 GNOME Shell 的焦点策略、macOS、Windows、实际多屏或混合缩放尚未验证。旧版数据仅支持手动导入。
+Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到屏幕外控件、进入设置后取消直接粘贴、文本采集、标签、搜索、小型 PNG 回读、快捷键、取消、预览、右侧停靠、文本直接粘贴和目标关闭。在模拟的 D-Bus 托盘宿主验证图标、后台记录、恢复、暂停、重复启动和退出。在无头 Sway 验证原生 Wayland 文本、PNG 后台采集与复制回读、收起和恢复。在嵌套 KWin 6.3.6 验证自动采集与暂停，在嵌套 Mutter 48.7 验证缺少后台协议时停止记录，两者均已验证手动保存文本与 PNG。Sway 验证了模拟激活凭据发送到对应窗口。在 Xvfb 双屏验证了不同分辨率间的切换，在无头 Sway 验证了 1× 与 2× 缩放双屏间的往返唤醒。完整 Plasma 和 GNOME Shell 的焦点策略、macOS、Windows 和物理多屏仍需真机验证。旧版数据仅支持手动导入。
 
 以下测试还需要 dbus-next、python-xlib、Tk、xclip、wl-clipboard、wtype 和 swaymsg。在专用虚拟桌面中执行，Wayland 测试会切换工作区并写入剪贴板。
 
@@ -372,7 +372,13 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
-# 在独立无头 Sway 会话中
+# 在另一个全新的 3200×1080 Xvfb 会话中，使用 xrandr 创建两个逻辑显示器
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/monitors.py target/debug/zhifan
+# 在 WLR_HEADLESS_OUTPUTS=2 的独立无头 Sway 会话中，配置以下输出
+# output HEADLESS-1 mode 1600x900 pos 0 0
+# output HEADLESS-2 mode 2560x2048 pos 1600 100 scale 2
+ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/sway_monitors.py target/debug/zhifan
+# 在独立单屏无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan wayland
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/manual.py target/debug/zhifan

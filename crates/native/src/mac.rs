@@ -132,8 +132,8 @@ pub fn reposition(
     _scale: f32,
     layout: impl FnOnce(f32, f32) -> [f32; 4],
 ) -> Option<()> {
-    use objc2_app_kit::NSView;
-    objc2::MainThreadMarker::new()?;
+    use objc2_app_kit::{NSEvent, NSScreen, NSView};
+    let mtm = objc2::MainThreadMarker::new()?;
     let raw = window.window_handle().ok()?;
     let raw_window_handle::RawWindowHandle::AppKit(handle) = raw.as_raw() else {
         return None;
@@ -141,7 +141,18 @@ pub fn reposition(
     // AppKit handles borrow a live NSView. All AppKit work stays on the main thread.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     let panel = view.window()?;
-    let mut frame = panel.screen()?.visibleFrame();
+    let point = NSEvent::mouseLocation();
+    let screen = NSScreen::screens(mtm)
+        .iter()
+        .find(|screen| {
+            let r = screen.frame();
+            point.x >= r.origin.x
+                && point.x < r.origin.x + r.size.width
+                && point.y >= r.origin.y
+                && point.y < r.origin.y + r.size.height
+        })
+        .or_else(|| panel.screen())?;
+    let mut frame = screen.visibleFrame();
     let [x, y, w, h] = layout(frame.size.width as f32, frame.size.height as f32);
     // Cocoa's origin is at bottom left, the shared layout starts at top left.
     frame.origin.x += f64::from(x);
