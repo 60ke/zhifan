@@ -111,13 +111,49 @@ impl Editor {
     }
 }
 
-// The pending key belongs to exactly one scan. A new query or a background
-// refresh drops both the scan token and any unfulfilled request to copy.
+#[derive(Clone, Copy)]
+enum ListMove {
+    First,
+    Last,
+    Backward(usize),
+    Forward(usize),
+}
+
+impl ListMove {
+    fn from_key(key: &str, page: usize) -> Option<Self> {
+        Some(match key {
+            "home" => Self::First,
+            "end" => Self::Last,
+            "left" | "up" => Self::Backward(1),
+            "right" | "down" => Self::Forward(1),
+            "pageup" => Self::Backward(page),
+            "pagedown" => Self::Forward(page),
+            _ => return None,
+        })
+    }
+
+    fn apply(self, index: usize, last: usize) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Last => last,
+            Self::Backward(n) => index.saturating_sub(n),
+            Self::Forward(n) => index.saturating_add(n).min(last),
+        }
+    }
+}
+
+enum PendingView {
+    Locate,
+    Preview,
+}
+
+// Input belongs to exactly one scan. Apply each step separately when the
+// result length is known: at the last row, Down followed by Up moves back.
 struct SearchTask {
     _alive: Arc<()>,
-    accept_list_enter: bool,
-    last: bool,
-    locate: bool,
+    accept_list_keys: bool,
+    moves: Vec<ListMove>,
+    view: Option<PendingView>,
     submit: Option<(std::time::Instant, FocusHandle)>,
 }
 
@@ -230,8 +266,8 @@ impl Panel {
     fn cancel_submit(&mut self) {
         if let Some(task) = &mut self.searching {
             task.submit = None;
-            task.last = false;
-            task.locate = false;
+            task.moves.clear();
+            task.view = None;
         }
     }
 
@@ -969,9 +1005,9 @@ impl Panel {
         let alive = Arc::downgrade(&current);
         self.searching = Some(SearchTask {
             _alive: current,
-            accept_list_enter: from_input && changed,
-            last: false,
-            locate: false,
+            accept_list_keys: from_input && changed,
+            moves: Vec::new(),
+            view: None,
             submit: None,
         });
         // An applied tag filter is already complete, unlike a phrase mid-typing.
@@ -1070,14 +1106,23 @@ impl Panel {
                     && !p.location_missing
                     && !p.ids.is_empty()
                 {
-                    let index = if task.last { p.ids.len() - 1 } else { 0 };
-                    let id = p.ids[index];
-                    if task.last && p.focus.is_focused(w) {
+                    let mut index = 0;
+                    if !task.moves.is_empty() && p.focus.is_focused(w) {
+                        for movement in task.moves {
+                            index = movement.apply(index, p.ids.len() - 1);
+                        }
                         p.selected = index;
                         p.realign = true;
                     }
-                    if task.locate && p.focus.is_focused(w) {
-                        p.trigger(Locate(id), w, cx);
+                    let id = p.ids[index];
+                    if let Some(view) = task.view {
+                        if p.focus.is_focused(w) {
+                            let action = match view {
+                                PendingView::Locate => Locate(id),
+                                PendingView::Preview => Preview(id),
+                            };
+                            p.trigger(action, w, cx);
+                        }
                     } else if let Some((pressed, focus)) = task.submit
                         && focus.is_focused(w)
                     {
@@ -1725,9 +1770,8 @@ impl Render for Panel {
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
-                // Home, End and Locate can arrive in the same event burst as
-                // the query. Bind them to this scan, never the preceding rows.
-                if matches!(key, "home" | "end" | "l")
+                let movement = ListMove::from_key(key, ((p.span / p.step) as usize).max(1));
+                if (movement.is_some() || matches!(key, "l" | "space"))
                     && *mods == Modifiers::default()
                     && p.focus.is_focused(w)
                     && p.ids.is_empty()
@@ -1739,14 +1783,23 @@ impl Render for Panel {
                     && p.review.is_none()
                     && p.preview.is_none()
                     && let Some(task) = &mut p.searching
-                    && task.accept_list_enter
+                    && task.accept_list_keys
                 {
                     w.prevent_default();
                     cx.stop_propagation();
                     task.submit = None;
-                    task.locate = key == "l";
-                    if !task.locate {
-                        task.last = key == "end";
+                    if let Some(movement) = movement {
+                        if matches!(movement, ListMove::First | ListMove::Last) {
+                            task.moves.clear();
+                        }
+                        task.moves.push(movement);
+                        task.view = None;
+                    } else if !e.is_held {
+                        task.view = Some(if key == "l" {
+                            PendingView::Locate
+                        } else {
+                            PendingView::Preview
+                        });
                     }
                     return;
                 }
@@ -2052,12 +2105,7 @@ impl Render for Panel {
                 if p.selection.mode == Mode::Confirm || p.selection.mode == Mode::Tags {
                     return;
                 }
-                if p.selection.mode == Mode::Picking
-                    && !matches!(
-                        key,
-                        "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
-                    )
-                {
+                if p.selection.mode == Mode::Picking && movement.is_none() {
                     if !e.is_held
                         && let Some(action) = p.select_key(key, mods.shift)
                     {
@@ -2105,12 +2153,7 @@ impl Render for Panel {
                     }
                     return;
                 }
-                if p.location_missing
-                    && !matches!(
-                        key,
-                        "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
-                    )
-                {
+                if p.location_missing && movement.is_none() {
                     return;
                 }
                 // Returning from the picker or search field focuses the list
@@ -2122,7 +2165,7 @@ impl Render for Panel {
                     && p.pending_location.is_none()
                     && p.selection.mode == Mode::Off
                     && let Some(task) = &mut p.searching
-                    && task.accept_list_enter
+                    && task.accept_list_keys
                 {
                     task.submit(p.focus.clone());
                     return;
@@ -2137,20 +2180,12 @@ impl Render for Panel {
                         }
                         return;
                     }
+                    if let Some(movement) = movement {
+                        p.trigger(Jump(movement.apply(p.selected, p.ids.len() - 1)), w, cx);
+                        return;
+                    }
                     let action = match key {
-                        "left" | "up" => Jump(p.selected.saturating_sub(1)),
-                        "right" | "down" => Jump(p.selected + 1),
-                        "pageup" | "pagedown" => {
-                            let page = ((p.span / p.step) as usize).max(1);
-                            Jump(if key == "pageup" {
-                                p.selected.saturating_sub(page)
-                            } else {
-                                p.selected.saturating_add(page)
-                            })
-                        }
                         "space" => Preview(id),
-                        "end" => Jump(p.ids.len() - 1),
-                        "home" => Jump(0),
                         "enter" if *mods == Modifiers::default() => Copy(id),
                         "e" => Edit(id, false),
                         "t" => Edit(id, true),
@@ -3353,7 +3388,20 @@ fn scroll_target(offset: f64, target: f64, delta: f64, extent: f64, precise: boo
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, ease, scroll_target, visible_centers};
+    use super::{Duration, ListMove, ease, scroll_target, visible_centers};
+    #[test]
+    fn navigation_clamps_each_step_before_reversing() {
+        let replay = |keys: &[&str], last| {
+            keys.iter().fold(0, |index, key| {
+                ListMove::from_key(key, 6).unwrap().apply(index, last)
+            })
+        };
+        assert_eq!(replay(&["up", "down"], 9), 1);
+        assert_eq!(replay(&["end", "right", "left"], 9), 8);
+        assert_eq!(replay(&["pagedown", "pagedown", "pageup"], 9), 3);
+        assert_eq!(replay(&["end", "pageup", "home", "down"], 0), 0);
+    }
+
     #[test]
     fn animation_duration_is_independent_of_refresh_rate() {
         for fps in [30, 60, 90, 120, 144, 240] {

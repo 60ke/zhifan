@@ -161,7 +161,7 @@ cargo run --locked
 
 ### 搜索正文与标签
 
-输入关键词或应用标签后，列表可能短暂显示「正在查找」。此时在列表或搜索框按回车，知返会等本次查询返回后复制首条匹配记录。超过 500 毫秒仍未完成时，需要再次按回车。更换关键词、用方向键移动列表选择、切换窗口或开始新查询会取消等待中的复制。没有匹配项时，剪贴板保持原样。
+输入关键词或应用标签后，列表可能短暂显示「正在查找」。此时在搜索框按回车，知返会等本次查询返回后复制首条匹配记录。在列表按回车则复制选中的记录。超过 500 毫秒仍未完成时，需要再次按回车。更换关键词、用方向键移动列表选择、切换窗口或开始新查询会取消等待中的复制。没有匹配项时，剪贴板保持原样。
 
 在快捷面板、全部历史和 MCP 的 `search_history` 中使用同一套查询语法。MCP 只查当前授权的文本，最多返回 20 条。界面会[高亮命中的正文与标签](design/runtime-matches.png)。
 
@@ -175,7 +175,7 @@ cargo run --locked
 | `\#ffaa00` | 以井号开头的颜色值。直接输入 `#ffaa00` 会查找标签 |
 | `100%_safe`、`[a.*]` | 按原字符匹配，不会当作通配符或正则表达式 |
 
-输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以按 Home 或 End 选中第一条或最后一条结果，再按 L 定位或按回车复制。替换查询或切换窗口会取消等待中的操作。
+输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以连续按方向键逐条移动、按 Page Up 或 Page Down 翻页，或用 Home 和 End 跳到首尾。知返会按顺序执行这些操作，再根据最后按下的键预览（空格）、定位（L）或复制（回车）。替换查询或切换窗口会取消等待中的操作。
 
 在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
 
@@ -396,6 +396,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit_location.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan

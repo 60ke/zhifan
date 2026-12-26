@@ -97,4 +97,5 @@ def check(path):
         print(f"{width}px: tag apply, rapid list Enter, navigation, replacement, blur and switch OK")
 
 
-run(check)
+if __name__ == "__main__":
+    run(check)
