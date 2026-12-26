@@ -103,6 +103,12 @@ impl Anchor {
     }
 }
 
+#[derive(Clone)]
+struct RestoreOrigin {
+    criteria: Search,
+    anchor: Option<Anchor>,
+}
+
 // Explicit switches carry the source view. Tray and IPC launches keep the destination view.
 #[derive(Clone, Default)]
 pub(crate) struct HistoryView {
@@ -110,7 +116,7 @@ pub(crate) struct HistoryView {
     anchor: Option<Anchor>,
     saved_results: Option<(Search, Anchor)>,
     missing: bool,
-    before_restore: Option<Search>,
+    before_restore: Option<RestoreOrigin>,
 }
 
 struct Editor {
@@ -288,7 +294,7 @@ pub struct Panel {
     deferred_first: Option<Anchor>,
     saved_id: Option<i64>,
     recent_restore: Option<zhifan::search::Identities>,
-    before_restore: Option<Search>,
+    before_restore: Option<RestoreOrigin>,
     location_missing: bool,
     searching: Option<SearchTask>,
     selected: usize,
@@ -1079,8 +1085,15 @@ impl Panel {
     fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
         if action == ToggleRestored {
             let view = if self.criteria.restored.is_some() {
+                let Some(origin) = self.before_restore.take() else {
+                    return;
+                };
                 HistoryView {
-                    criteria: self.before_restore.take().unwrap_or_default(),
+                    criteria: origin.criteria,
+                    anchor: origin.anchor,
+                    // An empty or invalid selection must stay unselected even
+                    // if other records appeared while reviewing the restore.
+                    missing: origin.anchor.is_none(),
                     ..HistoryView::default()
                 }
             } else if let Some(rows) = self.recent_restore.take() {
@@ -1089,7 +1102,12 @@ impl Panel {
                         restored: Some(rows),
                         ..Search::default()
                     },
-                    before_restore: Some(self.criteria.clone()),
+                    before_restore: Some(RestoreOrigin {
+                        criteria: self.criteria.clone(),
+                        anchor: self
+                            .pending_location
+                            .or_else(|| self.active_clip().map(|id| self.anchor_for(id))),
+                    }),
                     ..HistoryView::default()
                 }
             } else {
@@ -1139,7 +1157,11 @@ impl Panel {
         self.before_restore = view.before_restore;
         self.criteria.restored = view.criteria.restored;
         self.location_missing = view.missing;
-        self.message.clear();
+        self.message = if view.missing {
+            "请重新选择记录".into()
+        } else {
+            String::new()
+        };
         // Explicit navigation can receive input while its anchor is resolving.
         // Background refreshes and post-edit reloads must not queue actions.
         self.start_search(w, cx, self.pending_location.is_some());
