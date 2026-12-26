@@ -3,14 +3,30 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]] || { echo 'Requires macOS and Xcode' >&2; exit 1; }
-cargo build --locked --release
 target=${CARGO_TARGET_DIR:-target}
+arch=$(uname -m)
+if [[ ${1:-} == --universal ]]; then
+  arch=universal
+  cargo build --locked --release --target x86_64-apple-darwin --target aarch64-apple-darwin
+elif [[ $# == 0 ]]; then
+  cargo build --locked --release
+else
+  echo "Usage: $0 [--universal]" >&2
+  exit 2
+fi
 stage=$(mktemp -d "$target/zhifan.XXXXXXXX")
 app="$stage/知返.app"
 contents="$app/Contents"
 icons="$stage/zhifan.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons"
-install -m755 "$target/release/zhifan" "$contents/MacOS/zhifan"
+binary="$contents/MacOS/zhifan"
+if [[ $arch == universal ]]; then
+  lipo -create "$target/x86_64-apple-darwin/release/zhifan" \
+    "$target/aarch64-apple-darwin/release/zhifan" -output "$binary"
+  chmod 755 "$binary"
+else
+  install -m755 "$target/release/zhifan" "$binary"
+fi
 install -m644 README.md LICENSE "$contents/Resources/"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" design/B0.png --out "$icons/icon_${size}x${size}.png" >/dev/null
@@ -35,12 +51,15 @@ PLIST
 plutil -lint "$contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-name="zhifan-macos-$(uname -m).zip"
+name="zhifan-macos-$arch.zip"
 ditto -c -k --keepParent "$app" "$stage/$name"
 check=$(mktemp -d "$stage/check.XXXXXXXX")
 trap 'rm -rf -- "$check"' EXIT
 ditto -x -k "$stage/$name" "$check"
-codesign --verify --strict "$check/知返.app"
+codesign --verify --all-architectures --strict "$check/知返.app"
+if [[ $arch == universal ]]; then
+  lipo -verify_arch x86_64 arm64 "$check/知返.app/Contents/MacOS/zhifan"
+fi
 actual=$("$check/知返.app/Contents/MacOS/zhifan" --version)
 [[ "$actual" == "zhifan $version" ]] || { echo "Package version mismatch" >&2; exit 1; }
 "$check/知返.app/Contents/MacOS/zhifan" --self-test

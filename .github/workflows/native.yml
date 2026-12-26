@@ -2,6 +2,11 @@ name: Native package checks
 
 on:
   workflow_dispatch:
+    inputs:
+      universal:
+        description: Build only the universal Mac ZIP on Intel (self-test runs on Intel)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -21,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-packages-${{ github.ref }}
+  group: native-packages-${{ github.ref }}-${{ inputs.universal && 'universal' || 'native' }}
   cancel-in-progress: true
 
 jobs:
@@ -30,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15]
+        os: ${{ fromJSON(inputs.universal && '["macos-15-intel"]' || '["windows-2025","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -68,7 +73,14 @@ jobs:
         run: ./packaging/windows.ps1
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
-        run: ./packaging/macos.sh
+        shell: bash
+        run: |
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            rustup target add --toolchain stable aarch64-apple-darwin
+            ./packaging/macos.sh --universal
+          else
+            ./packaging/macos.sh
+          fi
       - name: Stage only the verified ZIP and checksum
         shell: bash
         run: |
@@ -76,7 +88,9 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             package=target/zhifan-windows-x64.zip
           else
-            matches=(target/zhifan.*/zhifan-macos-arm64.zip)
+            arch=arm64
+            if [[ "$RUNNER_ARCH" == X64 ]]; then arch=universal; fi
+            matches=(target/zhifan.*/zhifan-macos-"$arch".zip)
             [[ ${#matches[@]} == 1 ]]
             package=${matches[0]}
           fi

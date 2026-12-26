@@ -344,6 +344,8 @@ Windows、macOS 和 Sway 的直接粘贴从开始收起面板计时，超过 750
 
 [Native package checks](https://github.com/60ke/zhifan/actions/workflows/native.yml) 支持从 Actions 手动运行。推送到 main 的改动涉及原生适配模块、Windows 或 macOS 打包脚本、根目录的 Cargo 清单、锁文件、构建脚本或该工作流时，也会自动运行。只修改 `src/` 时可手动触发。工作流使用只读仓库权限，不创建 Release。
 
+若需要同时支持 Intel 和 Apple Silicon，手动运行时勾选 `universal`。该模式仅在 Intel Mac 上构建通用包。解压后会核对两种架构和签名，运行自检只覆盖 Intel。也可在本机运行 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 后执行 `./packaging/macos.sh --universal`，自检覆盖本机架构。通用包与单架构包都只有临时签名。
+
 登录 GitHub，打开通过检查的运行记录，在 Artifacts 区域下载对应系统的测试包。每个平台的产物保留 7 天。先解压外层归档，再用其中的 `.sha256` 文件核对内层 ZIP，校验方法见[离线自检](#离线自检)。Windows x64 包未签名。macOS ARM64 包请保留完整的「知返.app」目录。启动后在「设置 → 关于知返」中查看提交号，与运行记录的提交前 12 位核对。
 
 这两项检查没有在交互桌面上验证全局快捷键、多屏定位、焦点恢复或直接粘贴。macOS 包没有开发者签名和公证。Rust 提示依赖 `proc-macro-error2 2.0.1` 和 macOS 端的 `block 0.1.6` 存在未来兼容性警告，升级工具链时需复查。
