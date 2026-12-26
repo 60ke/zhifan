@@ -262,6 +262,16 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 - 部分备份的 JSON 末尾有 `omittedPngIds` 数组，列出原库中被跳过的本地 ID。校验和导入时会显示遗漏数量。此清单不会在目标库中生成占位记录。
 - 在**原库**的列表按 `Ctrl+J`，点击「按 ID」或按 `I`，输入本地 ID 后按回车定位。只在当前结果中查找，未命中时可清除筛选重试。导入另一台设备后本地 ID 可能不同。
 
+#### 从备份修复单张图片
+
+若原库里还有图片记录，且手头有含原图的可信知返或 Pasto 备份，可以只恢复这一张图片。普通导入仍会跳过已有记录。
+
+1. 选中损坏的图片，按空格打开预览，点击「从备份修复」并选择 JSON 文件。
+2. 在[核对页](design/runtime-repair.png)检查候选图片、本地 ID 和尺寸。标识和尺寸相同也不能证明备份来源可信。按 Esc 或点「取消」可退出，回车不会确认。
+3. 点击「确认恢复原图」替换损坏的 PNG 字节。此操作不可撤销，保留本地说明、标签、收藏、时间与排序。核对期间记录如有变化，操作会取消。修复完成后可再次尝试普通导出。
+
+仅接受备份中唯一匹配的记录标识和通过完整校验的静态 PNG。本地图像头必须仍能核对尺寸。本地 PNG 完整、尺寸不符、记录已移除或备份未包含原图时均会停止。部分备份中被跳过的图片需要从更早的备份找回。本功能不从残缺的像素推算原图。
+
 ### 构建 Debian 包
 
 在 Debian 13 上安装构建依赖、Python 3.11+、desktop-file-utils、binutils 和 dpkg，运行 `packaging/deb.sh debug` 构建开发包或 `packaging/deb.sh release` 构建优化包。输出在 Cargo 目标目录。安装包包含应用、桌面菜单入口、B0 矢量图标和说明，不开启自动记录。运行需要可用的 Vulkan 驱动。
@@ -340,6 +350,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repair.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan

@@ -12,6 +12,9 @@ pub(super) struct Pictures {
     full: Option<(i64, Option<Arc<Photo>>)>,
     pub viewer: Viewer,
     busy: bool,
+    generation: u64,
+    pub checking: Option<gpui::Task<()>>,
+    pub candidate: Option<Candidate>,
 }
 
 pub(super) struct Photo {
@@ -63,6 +66,7 @@ impl Pictures {
     }
 
     pub fn release(&mut self, cx: &mut App) {
+        self.clear_repair(cx);
         for image in self.thumbnails.drain().filter_map(|(_, item)| item) {
             cx.drop_image(image, None);
         }
@@ -103,6 +107,7 @@ impl Pictures {
             return;
         }
         self.busy = true;
+        let generation = self.generation;
         let path = path.to_owned();
         cx.spawn(async move |weak, cx| {
             let image = cx
@@ -115,6 +120,10 @@ impl Pictures {
                 .await;
             let _ = weak.update(cx, |p, cx| {
                 p.images.busy = false;
+                if p.images.generation != generation {
+                    cx.notify();
+                    return;
+                }
                 if p.hidden {
                     return;
                 }
@@ -150,6 +159,119 @@ fn decode(bytes: &[u8], full: bool) -> Result<image::RgbaImage> {
         pixel.swap(0, 2);
     }
     Ok(pixels)
+}
+
+pub(super) struct Repaired(pub i64);
+impl gpui::EventEmitter<Repaired> for super::Model {}
+
+pub(super) struct Candidate {
+    pub plan: zhifan::archive::ImageRepair,
+    pub thumbnail: Arc<RenderImage>,
+    pub size: String,
+}
+
+impl Pictures {
+    pub fn invalidate(&mut self, id: i64, w: &mut Window) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(Some(image)) = self.thumbnails.remove(&id) {
+            let _ = w.drop_image(image);
+        }
+        if self.full(id).is_some() {
+            self.close_preview(w);
+        }
+    }
+
+    pub fn clear_repair(&mut self, cx: &mut App) {
+        self.checking = None;
+        if let Some(candidate) = self.candidate.take() {
+            cx.drop_image(candidate.thumbnail, None);
+        }
+    }
+}
+
+impl Panel {
+    pub(super) fn choose_image_backup(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.images.checking.is_some() || self.archiving {
+            return;
+        }
+        let input = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择原图所在的 JSON 备份".into()),
+        });
+        self.message = "请选择可信备份".into();
+        cx.notify();
+        let path = self.model.read(cx).db_path.clone();
+        self.images.checking = Some(cx.spawn(async move |weak, cx| {
+            let result: Result<Option<Candidate>> = async {
+                let Some(backup) = input.await??.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                weak.update(cx, |p, cx| {
+                    p.message = "正在核对原图…".into();
+                    cx.notify();
+                })?;
+                cx.background_spawn(async move {
+                    let plan = zhifan::History::reader(&path)?.review_image_repair(id, &backup)?;
+                    let bytes = plan.image();
+                    let size = format!(
+                        "{} × {}",
+                        u32::from_be_bytes(bytes[16..20].try_into()?),
+                        u32::from_be_bytes(bytes[20..24].try_into()?)
+                    );
+                    let thumb = decode(bytes, false)?;
+                    let thumbnail = Arc::new(RenderImage::new([Frame::new(thumb)]));
+                    Ok(Some(Candidate {
+                        plan,
+                        thumbnail,
+                        size,
+                    }))
+                })
+                .await
+            }
+            .await;
+            let _ = weak.update(cx, |p, cx| {
+                p.images.checking = None;
+                if p.preview.as_ref().is_none_or(|v| v.0 != id) || p.hidden {
+                    return;
+                }
+                match result {
+                    Ok(Some(candidate)) => {
+                        p.images.candidate = Some(candidate);
+                        p.message.clear();
+                    }
+                    Ok(None) => p.message.clear(),
+                    Err(err) => p.message = err.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn resolve_repair(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        self.images.checking = None;
+        if let Some(candidate) = self.images.candidate.take() {
+            cx.drop_image(candidate.thumbnail, None);
+            let id = candidate.plan.id();
+            if confirm && self.preview.as_ref().is_some_and(|v| v.0 == id) {
+                self.message = match self.model.read(cx).db.confirm_image_repair(candidate.plan) {
+                    Ok(()) => {
+                        self.model.update(cx, |_, cx| {
+                            cx.emit(Repaired(id));
+                            cx.notify();
+                        });
+                        "已恢复原图".into()
+                    }
+                    Err(e) => e.to_string(),
+                };
+                cx.notify();
+                return;
+            }
+        }
+        self.message = "已取消修复".into();
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

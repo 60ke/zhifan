@@ -48,6 +48,8 @@ enum Command {
     Grant(Term),
     Mcp(bool),
     Archive(ArchiveAction),
+    Repair(i64),
+    ResolveRepair(bool),
     Cleanup(&'static str),
     ConfirmCleanup,
     CancelCleanup,
@@ -249,6 +251,11 @@ impl Panel {
                 Self::position_native(w, &initial);
             });
         }
+        cx.subscribe_in(&model, w, |p, _, event: &pictures::Repaired, w, cx| {
+            p.images.invalidate(event.0, w);
+            cx.notify();
+        })
+        .detach();
         cx.observe_in(&model, w, move |p, model, w, cx| {
             if let Some(previous) = &mut applied {
                 let next = dock::Dock::load(&model.read(cx).db);
@@ -547,6 +554,8 @@ impl Panel {
             && self.picker.is_none()
             && self.editing.is_none()
             && self.review.is_none()
+            && self.images.candidate.is_none()
+            && self.images.checking.is_none()
             && !self.settings
             && self.selection.mode == Mode::Off
         {
@@ -643,6 +652,20 @@ impl Panel {
             }
         }
         w.minimize_window()
+    }
+    fn disarm_paste(&mut self) {
+        // Switching to a management surface ends the direct-paste session.
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(d) = &mut self.desktop {
+                d.cancel();
+            }
+            self.sway_target = None;
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            self.native_target = None;
+        }
     }
     fn dismiss(&mut self, w: &mut Window, copy: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
@@ -1120,18 +1143,7 @@ impl Panel {
             }
             Record(action) => model.update(cx, |m, cx| m.set_recording(action, cx)),
             ShowHistory | Settings => {
-                // Switching to a management surface ends the direct-paste session.
-                #[cfg(target_os = "linux")]
-                {
-                    if let Some(d) = &mut self.desktop {
-                        d.cancel();
-                    }
-                    self.sway_target = None;
-                }
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                {
-                    self.native_target = None;
-                }
+                self.disarm_paste();
                 if a == ShowHistory {
                     let view = HistoryView {
                         criteria: self.criteria.clone(),
@@ -1234,7 +1246,7 @@ impl Panel {
                 return Ok(());
             }
             Locate(_) | ReturnResults | Pick(_) | Manage(_) | Edit(..) | Recover | Close | Quit
-            | Archive(_) => {
+            | Archive(_) | Repair(_) | ResolveRepair(_) => {
                 unreachable!()
             }
         }
@@ -1337,6 +1349,15 @@ impl Panel {
         }
         if self.settings {
             self.navigation.reset(a);
+        }
+        if let ResolveRepair(confirm) = a {
+            self.resolve_repair(confirm, cx);
+            return;
+        }
+        if let Repair(id) = a {
+            self.disarm_paste();
+            self.choose_image_backup(id, cx);
+            return;
         }
         if let Pick(action) = a {
             self.pick(action, w, cx);
@@ -1459,6 +1480,9 @@ fn danger_color(theme: usize) -> u32 {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.hidden || self.preview.is_none() {
+            self.images.clear_repair(cx);
+        }
         if self.hidden {
             return div();
         }
@@ -1534,6 +1558,14 @@ impl Render for Panel {
                 let mods = &e.keystroke.modifiers;
                 if key != "enter" {
                     p.cancel_submit();
+                }
+                if p.images.candidate.is_some() || p.images.checking.is_some() {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    if key == "escape" {
+                        p.resolve_repair(false, cx);
+                    }
+                    return;
                 }
                 if p.seek.dragging() || p.seek.number.is_some() {
                     w.prevent_default();
@@ -2098,6 +2130,39 @@ impl Render for Panel {
         if self.preview.is_none() {
             self.images.close_preview(w);
         }
+        if let Some(candidate) = &self.images.candidate {
+            return root
+                .child(
+                    line()
+                        .flex_wrap()
+                        .child(btn("取消", ResolveRepair(false)))
+                        .child(btn("确认恢复原图", ResolveRepair(true)).text_color(rgb(accent)))
+                        .child(format!(
+                            "本地 ID {} · {}",
+                            candidate.plan.id(),
+                            candidate.size
+                        )),
+                )
+                .child(
+                    div().text_size(px(13.)).text_color(rgb(muted)).child(
+                        "请核对备份图片。确认后将替换损坏的 PNG，保留当前说明、标签和收藏。",
+                    ),
+                )
+                .child(
+                    img(candidate.thumbnail.clone())
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .object_fit(ObjectFit::Contain),
+                );
+        }
+        if self.images.checking.is_some() {
+            return root.child(
+                line()
+                    .child(btn("取消", ResolveRepair(false)))
+                    .child(msg.clone()),
+            );
+        }
         let filtered = self.criteria != Search::default();
         if let Some((id, body, image)) = &mut self.preview {
             let mut bar = line()
@@ -2113,7 +2178,8 @@ impl Render for Panel {
                     .child(btn("宽度", Zoom(Width)))
                     .child(btn("1:1", Zoom(Actual)))
                     .child(btn("−", Zoom(Out)))
-                    .child(btn("+", Zoom(In)));
+                    .child(btn("+", Zoom(In)))
+                    .child(btn("从备份修复", Repair(*id)).text_color(rgb(accent)));
                 if let Some(Some(photo)) = self.images.full(*id)
                     && w.viewport_size().width >= px(720.)
                 {

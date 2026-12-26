@@ -1,3 +1,5 @@
+mod repair;
+pub use repair::ImageRepair;
 // User-selected JSON files only. Never follow file URLs or import settings or sharing grants.
 use super::{History, validate_png};
 use anyhow::{Context, Result, ensure};

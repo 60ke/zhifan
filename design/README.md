@@ -16,6 +16,8 @@
 
 ## 历史窗口实测
 
+[从备份修复单张图片](runtime-repair.png)展示本地 ID 58 对应的备份图片。使用模拟文件选择器和独立数据库，确认前可取消。
+
 [浮岛标签改名](runtime-tag-rename.png)展示了将 ux 合并到 design 前的核对页。另见 [360 × 300 标签列表](runtime-tags-narrow.png)。
 
 [夜航合并预览](runtime-merge.png)把四条设计记录按列表顺序排列，用空行分隔。在 [360 × 300 的窄窗口](runtime-merge-narrow.png)中也可以反转顺序、切换分隔符和确认复制。
