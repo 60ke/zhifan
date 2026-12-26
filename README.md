@@ -180,6 +180,8 @@ cargo run --locked
 
 点击或拖动搜索框旁的定位条，按当前结果的顺序浏览。刻度均分记录数，时间间隔可以不同。拖动时搜索框暂时显示选中记录的日期和时间，松手后恢复搜索，按 `Esc` 回到拖动前选中的记录。[查看 10 万条记录的实测截图](design/runtime-seek.png)。
 
+在[窄窗口](design/runtime-narrow.png)中，定位条移到搜索框下方，序号固定在这一行的右侧。空间不足或显示操作提示时，仍可点击序号跳转。窗口宽度小于 480 个逻辑像素时，「浏览标签」简写为「标签库」，「手动保存」简写为「保存」。[多选工具栏换行](design/runtime-narrow-selection.png)后，列表会按剩余高度重新计算滚动范围。
+
 点击序号，或在列表获得焦点时按 `Ctrl+J`（macOS 用 `⌘J`），输入从 1 开始的序号后按 `Enter`。例如筛选后共有 80 条，输入 32 会选中第 32 条匹配结果。跳转不会修改剪贴板，再次按 `Enter` 才执行复制或粘贴。
 
 ### 滚动与快捷复制
@@ -358,6 +360,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan

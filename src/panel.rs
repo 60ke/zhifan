@@ -139,6 +139,7 @@ pub struct Panel {
     filter: Kind,
     preview: Option<(i64, reader::Reader, bool)>,
     span: f64,
+    list_height: Option<Pixels>,
     settings: bool,
     section: settings::Tab,
     navigation: settings::Navigation,
@@ -324,6 +325,7 @@ impl Panel {
             filter: view.criteria.filter,
             preview: None,
             span: 0.,
+            list_height: None,
             settings: false,
             section: settings::Tab::Appearance,
             navigation: settings::Navigation::default(),
@@ -2332,21 +2334,23 @@ impl Render for Panel {
         let height = f32::from(size.height);
         let width = f32::from(size.width);
         let compact = self.side || width < 880.;
+        let narrow = width < 480.;
+        let control =
+            |label: &str, action| btn(label, action).when(narrow, |s| s.px_1().text_size(px(12.)));
         let single_line = self.history && !compact;
+        let extra_undo_row =
+            self.undo.is_some() && self.selection.mode == Mode::Off && width < 600.;
+        // Wrapped actions, undo and status text all affect the vertical viewport.
+        // Only estimate until GPUI has measured the list for the first time.
         let span = if vertical {
-            height - if compact { 92. } else { 56. }
+            self.list_height.map(f32::from).unwrap_or_else(|| {
+                let toolbar = if compact { 92. } else { 56. };
+                height - toolbar - if self.history { 36. } else { 0. }
+            })
         } else {
             width - 16.
         };
-        let span = (span - if self.history { 36. } else { 0. }).max(1.);
-        let extra_undo_row =
-            self.undo.is_some() && self.selection.mode == Mode::Off && width < 600.;
-        let span = if extra_undo_row {
-            (span - 36.).max(1.)
-        } else {
-            span
-        };
-        let span = f64::from(span);
+        let span = f64::from(span.max(1.));
         let previous_step = self.step;
         let previous_span = self.span;
         self.span = span;
@@ -2420,7 +2424,7 @@ impl Render for Panel {
         let digits = total.max(1).ilog10() as f32 + 1.;
         let counter = || {
             div()
-                .w(px(digits * 18. + 7.))
+                .w(px(digits * if compact { 16. } else { 18. } + 7.))
                 .flex_none()
                 .cursor_pointer()
                 .child(position.clone())
@@ -2468,49 +2472,44 @@ impl Render for Panel {
                         .into_any_element()
                 },
             );
+        let history_label = match (narrow, self.recoverable[1]) {
+            (true, true) => "历史·草稿",
+            (true, false) => "历史",
+            (false, true) => "全部历史 · 有草稿",
+            (false, false) => "全部历史",
+        };
         let tabs = || {
             if self.saved_results.is_some() {
                 return line()
-                    .child(btn("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
+                    .child(control("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
                     .when(!self.history && !compact, |s| {
-                        s.child(btn(
-                            if self.recoverable[1] {
-                                "全部历史 · 有草稿"
-                            } else {
-                                "全部历史"
-                            },
-                            ShowHistory,
-                        ))
+                        s.child(control(history_label, ShowHistory))
                     });
             }
             line()
                 .child(
-                    btn("全部", Home)
+                    control("全部", Home)
                         .when(!self.starred, |s| s.bg(rgb(card)).text_color(rgb(accent))),
                 )
                 .child(
-                    btn("收藏", Starred)
+                    control("收藏", Starred)
                         .when(self.starred, |s| s.bg(rgb(card)).text_color(rgb(accent))),
                 )
                 .when(!self.history, |s| {
-                    s.child(btn(
-                        if self.recoverable[1] {
-                            "全部历史 · 有草稿"
-                        } else {
-                            "全部历史"
-                        },
-                        ShowHistory,
-                    ))
+                    s.child(control(history_label, ShowHistory))
                 })
         };
         let actions = line()
             .when(self.recoverable[usize::from(self.history)], |s| {
-                s.child(btn("恢复草稿", Recover).text_color(rgb(accent)))
+                s.child(
+                    control(if narrow { "草稿" } else { "恢复草稿" }, Recover)
+                        .text_color(rgb(accent)),
+                )
             })
             .when(!m.recording.active() && !compact, |s| {
-                s.child(btn("手动保存", SaveClipboard))
+                s.child(control("手动保存", SaveClipboard))
             })
-            .child(btn(
+            .child(control(
                 &match m.recording.end_time() {
                     Some(end) => format!("至 {end} · 暂停"),
                     None if m.recording.active() => "暂停".into(),
@@ -2518,11 +2517,11 @@ impl Render for Panel {
                 },
                 Record(m.recording.button()),
             ))
-            .child(btn("设置", Settings))
-            .child(btn(if self.tray_ready { "收起" } else { "×" }, Close));
+            .child(control("设置", Settings))
+            .child(control(if self.tray_ready { "收起" } else { "×" }, Close));
         let top = line()
             .justify_between()
-            .child(img(m.icon.clone()).size(px(28.)))
+            .when(!narrow, |s| s.child(img(m.icon.clone()).size(px(28.))))
             .when(!compact, |s| {
                 s.child(ruler)
                     .child(div().text_color(rgb(accent)).child(msg.clone()))
@@ -2536,23 +2535,33 @@ impl Render for Panel {
             root.child(top)
         };
         if compact {
+            // Budget for the longest counter, so dragging never moves the track.
+            let reserved = if narrow { 174. } else { 280. }
+                + if self.history {
+                    -36.
+                } else if self.recoverable[1] {
+                    44.
+                } else {
+                    0.
+                };
+            let track_width = (width - reserved - digits * 16.).min(164.);
             root = root.child(
                 line()
                     .child(tabs())
                     .when(!m.recording.active(), |s| {
-                        s.child(btn("手动保存", SaveClipboard))
+                        s.child(control(
+                            if narrow { "保存" } else { "手动保存" },
+                            SaveClipboard,
+                        ))
                     })
                     .when(
-                        self.seek.number.is_none() && msg.is_empty() && width >= 480.,
-                        |s| s.child(self.track((width - 380.).clamp(80., 164.), accent, muted, cx)),
+                        self.seek.number.is_none() && msg.is_empty() && track_width >= 64.,
+                        |s| s.child(self.track(track_width, accent, muted, cx)),
                     )
-                    .when(
-                        self.seek.number.is_none()
-                            && msg.is_empty()
-                            && width >= 285. + digits * 18.,
-                        |s| s.child(counter().text_size(px(12.))),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(msg.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(msg.clone()))
+                    .when(self.seek.number.is_none(), |s| {
+                        s.child(counter().text_size(px(12.)))
+                    }),
             )
         }
         if self.selection.mode == Mode::Picking {
@@ -2600,10 +2609,10 @@ impl Render for Panel {
             root = root.child(
                 line()
                     .when(!extra_undo_row, |s| s.children(undo_button()))
-                    .child(btn("多选", Manage(Bulk::Start)).text_color(rgb(accent)))
+                    .child(control("多选", Manage(Bulk::Start)).text_color(rgb(accent)))
                     .children(
                         [
-                            ("所有类型", Kind::All),
+                            (if narrow { "不限" } else { "所有类型" }, Kind::All),
                             ("文本", Kind::Text),
                             ("图片", Kind::Images),
                             ("有标签", Kind::Tagged),
@@ -2611,12 +2620,18 @@ impl Render for Panel {
                         ]
                         .into_iter()
                         .map(|(name, kind)| {
-                            btn(name, Filter(kind)).when(kind == self.filter, |s| {
+                            control(name, Filter(kind)).when(kind == self.filter, |s| {
                                 s.bg(rgb(card)).text_color(rgb(accent))
                             })
                         }),
                     )
-                    .child(btn("浏览标签", Pick(picker::Action::Open)).text_color(rgb(accent))),
+                    .child(
+                        control(
+                            if narrow { "标签库" } else { "浏览标签" },
+                            Pick(picker::Action::Open),
+                        )
+                        .text_color(rgb(accent)),
+                    ),
             );
         }
         if total == 0 {
@@ -2650,7 +2665,29 @@ impl Render for Panel {
             .min_h_0()
             .overflow_hidden()
             .flex()
-            .when(vertical, |s| s.flex_col())
+            .when(vertical, |s| {
+                let panel = cx.weak_entity();
+                let previous = self.list_height;
+                s.flex_col().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, _, cx| {
+                            let height = bounds.size.height;
+                            if previous != Some(height) {
+                                cx.defer(move |cx| {
+                                    let _ = panel.update(cx, |p, cx| {
+                                        p.list_height = Some(height);
+                                        cx.notify();
+                                    });
+                                });
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            })
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
                 if p.seek.dragging() {
                     return;
@@ -2694,9 +2731,9 @@ impl Render for Panel {
                         };
                         let tools = || {
                             line()
-                                .child(btn("编辑", Edit(id, false)))
-                                .child(btn("标签", Edit(id, true)))
-                                .child(btn(
+                                .child(control("编辑", Edit(id, false)))
+                                .child(control("标签", Edit(id, true)))
+                                .child(control(
                                     if r.favorite { "★" } else { "☆" },
                                     Favorite(id, !r.favorite),
                                 ))
@@ -2709,7 +2746,7 @@ impl Render for Panel {
                                         "共享给 MCP".into()
                                     };
                                     s.child(
-                                        btn(&label, Share(id, !r.shared))
+                                        control(&label, Share(id, !r.shared))
                                             .when(r.shared, |s| s.text_color(rgb(accent))),
                                     )
                                 })
@@ -2726,14 +2763,14 @@ impl Render for Panel {
                                     |s| s.child(r.time.clone()),
                                 )
                                 .when(filtered && !picking, |s| {
-                                    s.child(btn("定位", Locate(id)).text_color(rgb(accent)))
+                                    s.child(control("定位", Locate(id)).text_color(rgb(accent)))
                                 })
                                 .when(
                                     !picking
                                         && (single_line
                                             || (self.history && !filtered)
                                             || (!vertical && (filtered || self.step > 235.))),
-                                    |s| s.child(btn("预览", Preview(id))),
+                                    |s| s.child(control("预览", Preview(id))),
                                 )
                                 .when(
                                     !vertical && shortcuts.contains(&i) && i - shortcuts.start < 9,
