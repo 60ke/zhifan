@@ -56,3 +56,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
+
+# The development packages also scan large histories when waking the dock.
+[profile.dev.package.rusqlite]
+opt-level = 3
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

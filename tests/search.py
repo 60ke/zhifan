@@ -2,16 +2,15 @@
 
 import os
 import sqlite3
-import struct
 import subprocess
 import sys
 import tempfile
 import time
-import zlib
 from pathlib import Path
 
 from Xlib import XK, X, display
 from Xlib.ext import xtest
+from solid_png import png
 
 if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
     sys.exit("Requires a private Xvfb display")
@@ -41,25 +40,6 @@ def expect_clip(text):
             return
         time.sleep(0.08)
     raise AssertionError("clipboard did not match the complete expected result")
-
-
-def png(rgb):
-    def chunk(name, data):
-        return (
-            struct.pack(">I", len(data))
-            + name
-            + data
-            + struct.pack(">I", zlib.crc32(name + data))
-        )
-
-    header = struct.pack(">IIBBBBB", 1024, 512, 8, 2, 0, 0, 0)
-    data = zlib.compress((bytes(1) + rgb * 1024) * 512)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", data)
-        + chunk(b"IEND", b"")
-    )
 
 
 def expect_color(panel, rgb):

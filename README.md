@@ -71,6 +71,19 @@ cargo run --locked
 
 [快速唤醒测试](tests/wake.py)在隔离的 X11 桌面预置 10 万条记录。面板隐藏后，用另一个 SQLite 连接写入数据并立即按 Ctrl+Alt+V，获得焦点就发送按键。每轮预先改写测试剪贴板，分别验证直接回车、方向键再回车、恢复原位置，以及原记录已删除时没有误复制。输出时间只测到获得焦点，不含绘制和复制。最后检查面板保持隐藏时，临时共享授权能否按时清除。
 
+[卡片显示测试](tests/wake_render.py)在 1920×1080 Xvfb 上预置 10 万条记录。每次收起后交替插入一条文本或一张 1024×512 的纯色 PNG，再立即唤醒。测试从发出快捷键开始计时，每隔约 5 毫秒读取窗口像素，直到同时看到第一张卡片的选中边框和预期文字或缩略图。两次字体校准不计入样本。
+
+开发构建对 SQLite 和 rusqlite 启用三级优化。下表按旧版、新版、新版、旧版的顺序运行四轮，旧版使用提交 `4ef8c98`。每个单元格统计 20 次唤醒，[原始数据](benchmarks/wake-render.csv)单位为毫秒。
+
+| 开发构建 | 内容 | 获得焦点中位数 | 内容可见中位数 | 最慢可见时间 |
+| --- | --- | ---: | ---: | ---: |
+| 优化前 | 文本 | 5.6 | 130.45 | 278.1 |
+| 优化后 | 文本 | 6.1 | 109.0 | 186.5 |
+| 优化前 | PNG | 5.9 | 205.35 | 249.0 |
+| 优化后 | PNG | 5.6 | 178.7 | 330.6 |
+
+两类卡片的可见时间中位数均下降，PNG 最慢样本反而增加。测量覆盖已有进程从托盘唤醒到窗口像素更新，不包含冷启动和物理显示器刷新。开发构建首次编译 SQLite 的时间会增加，发行构建的优化设置未变。
+
 [后台性能测试](tests/background.py)在隔离的 X11 桌面预置 10 万条记录，依次测量前台静置、托盘暂停、后台记录、12 条文本与 4 张 768×768 PNG。每段约 5 秒。CPU 按进程累计时间除以实际时间计算，100% 为一个逻辑核心。RSS 是采样结束时的驻留内存，PSS 按比例计算共享页。测试只统计知返进程，检查所有样本是否入库、唤醒后复制的 PNG 是否完整，以及筛选结果中原先选中的记录能否恢复。
 
 下表为 1920×1080 Xvfb、Mesa 软件渲染、Rust 开发构建的实测样本。前台数据取第二个 5 秒窗口，后台数据包括写入数据库的成本。优化后的两次采样分别使用本地开发构建和从 Debian 开发包解出的程序。
@@ -510,6 +523,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wake.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wake_render.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/live_selection.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/focus_cycle.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
