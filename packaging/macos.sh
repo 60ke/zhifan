@@ -58,7 +58,7 @@ trap 'rm -rf -- "$check"' EXIT
 ditto -x -k "$stage/$name" "$check"
 codesign --verify --all-architectures --strict "$check/知返.app"
 if [[ $arch == universal ]]; then
-  lipo -verify_arch x86_64 arm64 "$check/知返.app/Contents/MacOS/zhifan"
+  lipo "$check/知返.app/Contents/MacOS/zhifan" -verify_arch x86_64 arm64
 fi
 actual=$("$check/知返.app/Contents/MacOS/zhifan" --version)
 [[ "$actual" == "zhifan $version" ]] || { echo "Package version mismatch" >&2; exit 1; }
