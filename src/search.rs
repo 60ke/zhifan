@@ -53,7 +53,7 @@ impl Search {
             Filter::Text => " AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
             Filter::Images => " AND EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
             Filter::Tagged => " AND tags<>''",
-            Filter::Shared => " AND shared=1",
+            Filter::Shared => " AND (shared=1 OR share_until>unixepoch())",
         });
         let (mut terms, phrase) = self.parts();
         for _ in &terms {
@@ -73,8 +73,9 @@ impl Search {
         let (_, phrase) = self.parts();
         let mut stmt=history.0.prepare_cached(
             "SELECT id, CASE WHEN pos>15 THEN '…'||substr(body,pos-14,299) ELSE substr(body,1,300) END,
-              tags,favorite,shared,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),
-              EXISTS(SELECT 1 FROM images WHERE images.id=entry.id)
+              tags,favorite,(shared=1 OR share_until>unixepoch()),strftime('%m-%d %H:%M',created,'unixepoch','localtime'),
+              EXISTS(SELECT 1 FROM images WHERE images.id=entry.id),
+              CASE WHEN share_until>unixepoch() THEN strftime('%H:%M',share_until,'unixepoch','localtime') END
              FROM (SELECT *,CASE WHEN ?2='' THEN 0 ELSE instr(lower(body),lower(?2)) END AS pos
                    FROM clips WHERE id=?1) AS entry")?;
         Ok(stmt.query_row(params![id, phrase], Clip::from_row)?)
@@ -91,6 +92,7 @@ impl Clip {
             shared: r.get(4)?,
             time: r.get(5)?,
             image: r.get(6)?,
+            expires: r.get(7)?,
         })
     }
 }
@@ -148,7 +150,9 @@ mod tests {
                 "tag",
             )
             .unwrap();
-        h.share(a, true).unwrap();
+        h.set("mcp", "on").unwrap();
+        h.grant(&h.review(a).unwrap(), crate::sharing::Term::Hour)
+            .unwrap();
         h.favorite(c).unwrap();
         h.0.execute("UPDATE clips SET created=42", []).unwrap();
         for (filter, expected) in [

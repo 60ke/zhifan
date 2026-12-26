@@ -12,6 +12,8 @@ mod sway;
 mod tray;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(target_os = "linux")]
+mod x11_privacy;
 use gpui::*;
 use gpui_component::{Root, Theme, ThemeMode};
 use std::{sync::Arc, time::Duration};
@@ -53,6 +55,8 @@ struct Model {
     revision: Option<u64>,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Watch>,
+    #[cfg(target_os = "linux")]
+    x11: Option<x11_privacy::Watch>,
     windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
     output: output::ImageWriter,
     db: History,
@@ -65,14 +69,23 @@ impl Model {
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.status.clear();
         self.last = None;
+        self.recording = !self.recording;
+        cx.notify();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            self.revision = None;
+            self.revision = if self.recording {
+                zhifan_native::revision().map(|n| n as u64)
+            } else {
+                None
+            };
         }
-        self.recording = !self.recording;
+        #[cfg(target_os = "linux")]
+        {
+            self.x11 = None;
+            self.wayland = None;
+        }
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            self.wayland = None;
             if self.recording {
                 match wayland::start(cx) {
                     Ok(watch) => self.wayland = Some(watch),
@@ -82,29 +95,41 @@ impl Model {
                     }
                 }
             }
-            return;
+        } else if self.recording {
+            self.x11 = Some(x11_privacy::Watch::start(cx));
         }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         if self.recording {
             self.last = read(cx);
         }
     }
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
-        if self.wayland.is_some() {
-            return;
-        }
+    fn poll(&mut self, _cx: &mut Context<Self>) {
         if !self.recording {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &self.x11 {
+            watch.check();
+        }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            let seq = zhifan_native::revision().map(|s| s as u64);
-            if seq.is_some() && seq == self.revision {
+            let Some(seq) = zhifan_native::revision() else {
+                return;
+            };
+            if self.revision == Some(seq as u64)
+                || !zhifan_native::allows_history()
+                || zhifan_native::revision() != Some(seq)
+            {
                 return;
             }
-            self.revision = seq;
+            let value = read(_cx);
+            if zhifan_native::revision() == Some(seq) {
+                self.revision = Some(seq as u64);
+                self.capture(value, _cx);
+            }
         }
-        self.capture(read(cx), cx);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        self.capture(read(_cx), _cx);
     }
     fn capture(&mut self, value: Option<Content>, cx: &mut Context<Self>) {
         if !self.recording || self.last == value {
@@ -277,6 +302,7 @@ fn main() -> anyhow::Result<()> {
     };
     let db = History::open(rusqlite::Connection::open(&path)?)?;
     db.expire()?;
+    db.clear_expired_shares()?;
     Application::new().run(move |cx| {
         gpui_component::init(cx);
         let model = cx.new(|cx| {
@@ -308,6 +334,9 @@ fn main() -> anyhow::Result<()> {
                     Timer::after(Duration::from_millis(delay)).await;
                     let Ok(next) = weak.update(cx, |m: &mut Model, cx| {
                         m.poll(cx);
+                        if matches!(m.db.clear_expired_shares(), Ok(1..)) {
+                            cx.notify();
+                        }
                         if let Ok(current) = m.db.data_version()
                             && version.replace(current) != Some(current)
                         {
@@ -352,6 +381,8 @@ fn main() -> anyhow::Result<()> {
                 revision: None,
                 #[cfg(target_os = "linux")]
                 wayland: None,
+                #[cfg(target_os = "linux")]
+                x11: None,
                 windows: Default::default(),
                 output: Default::default(),
                 db,

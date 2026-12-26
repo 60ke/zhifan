@@ -82,6 +82,17 @@ async def exercise(bus, app, watcher, path):
     d.sync()
     await pump()
     assert panel.get_attributes().map_state == X.IsUnmapped
+    secret = tk.Toplevel(root)
+    secret.withdraw()
+    reads = []
+    secret.selection_handle(lambda *_: reads.append(1) or "private sample",
+                            selection="CLIPBOARD", type="UTF8_STRING")
+    secret.selection_handle(lambda *_: "secret", selection="CLIPBOARD",
+                            type="application/x-kde-passwordManagerHint")
+    secret.selection_own(selection="CLIPBOARD")
+    await pump(1.2)
+    assert count() == 0 and not reads, reads
+    secret.destroy()
     root.clipboard_clear()
     root.clipboard_append("background sample")
     await pump(1)

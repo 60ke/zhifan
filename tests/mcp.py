@@ -44,6 +44,21 @@ with tempfile.TemporaryDirectory() as tmp:
         db.execute("UPDATE clips SET shared=0")
         db.commit()
         assert read(5) == []
+        db.executescript("""
+        ALTER TABLE clips ADD COLUMN share_until INTEGER NOT NULL DEFAULT 0;
+        UPDATE clips SET share_until=unixepoch()+CASE id WHEN 2 THEN 900 ELSE -1 END;
+        """)
+        assert read(6) == ["public"]
+        db.execute("UPDATE clips SET share_until=unixepoch()")
+        db.commit()
+        assert read(7) == []
+        db.execute("UPDATE clips SET share_until=unixepoch()+900")
+        db.execute("INSERT INTO images VALUES(1, X'00')")
+        db.commit()
+        assert read(8) == ["public"]
+        db.execute("UPDATE settings SET value='off'")
+        db.commit()
+        assert read(9) == []
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         print("MCP stdio permissions OK")

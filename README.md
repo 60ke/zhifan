@@ -28,6 +28,7 @@ cargo run --locked
 
 - 每次启动默认暂停。点「开启记录」后再复制。忽略开启时已有内容和连续相同内容。X11 优先使用 XFixes 事件，并定时补查静默更新。没有 XFixes 时每 500 毫秒检查一次，连续快速复制仍可能漏记。支持非空文本（至多 256 KiB）与 PNG（至多 8 MiB、1200 万像素）。
 - Linux 在 `$XDG_DATA_HOME/zhifan/history.db`（默认 `~/.local/share/zhifan/history.db`）明文保存，暂停后仍保留历史。默认永久保留，无法可靠识别敏感信息，复制密码前请暂停。
+- 自动记录会检查来源应用提供的隐私标记。X11 和 Wayland 识别部分 KDE、KeePassXC 标记，macOS 检查隐藏、临时及自动生成等粘贴板类型，Windows 检查禁止监控及禁止进入历史的格式。来源应用可能不提供标记，剪贴板也可能在读取期间变化。X11 无法取得格式列表时会跳过本次采集。「手动保存」是主动操作，暂停时仍可用，也不会过滤上述标记。
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
 - 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。在界面输入 `#设计 #客户 登录页`，查找同时有两个标签、正文或标签包含「登录页」的记录。开头最多识别 16 个标签，其余内容作为连续关键词。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。X11 和 Sway 的主面板设置可即时调整位置和尺寸。其他环境或在历史窗口修改设置后可重启应用。
@@ -107,7 +108,9 @@ X11 默认只复制。要直接粘贴，请在主面板设置中启用，再从�
 
 先运行一次图形界面。在设置中启用 MCP，在全部历史中逐条共享文本。客户端以本机二进制绝对路径为 command，参数为 `["--mcp"]`。stdio 工具 `search_history` 接受 `{"query":"#设计"}`，最多返回 20 条已共享文本及标签。剪贴板内容属于不可信输入。
 
-共享对使用同一数据库的所有本地 MCP 客户端有效，无逐客户端认证。关闭服务会隐藏已共享条目，重新开启可再次查询。编辑撤销该条共享。设置中的「撤销全部共享」可批量取消授权。图片不共享。客户端已取走的内容无法收回。
+点击「共享给 MCP」后先[核对全文和标签](design/runtime-share.png)，选择 15 分钟、1 小时或直到手动撤销。按 Esc 可取消。每次查询都会根据系统时间检查期限，关闭图形界面也会到期。旧版已共享记录仍保留至手动撤销。
+
+使用同一数据库的所有本地 MCP 客户端均可读取已授权的正文、标签、时间和收藏状态，无逐客户端认证。关闭服务会隐藏共享条目，重新开启后仅有效授权可查。修改正文或标签会撤销对应授权。可在历史列表单条或多选撤销，也可在设置中「撤销全部共享」。图片不共享。到期或撤销都无法收回客户端已获取的内容。
 
 ## 验证范围
 
@@ -149,4 +152,4 @@ ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/sway_pa
 
 Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Manual save (Ctrl+Shift+V with the list focused) works while paused. Automatic Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. On X11, use Ctrl+Alt+V to summon the panel. Direct paste via Ctrl+V is opt-in and needs XTEST. On Sway, bind a shortcut to `zhifan --summon` and opt in separately for direct paste. Other Wayland desktops require manual paste. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Edge and size changes may require a restart. Use `zhifan --export NEW_FILE.json` for plaintext backup and `zhifan --import FILE.json` for additive restore or Pasto migration. Sharing grants and settings are never imported.
 
-Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants.
+Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. Review the full text and tags, then grant access for 15 minutes, one hour or until revoked. Each query checks expiry even when the UI is closed. Previously shared entries remain shared until revoked. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants. Revocation cannot recall copies a client already read. Automatic capture checks known clipboard privacy hints, which may be missing. Manual save bypasses these checks.

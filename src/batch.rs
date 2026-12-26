@@ -36,13 +36,15 @@ impl History {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut count = 0;
         {
-            let mut read = tx.prepare("SELECT tags,favorite,shared FROM clips WHERE id=?")?;
+            let mut read = tx.prepare(
+                "SELECT tags,favorite,(shared=1 OR share_until>0) FROM clips WHERE id=?",
+            )?;
             let mut write = tx.prepare(match change {
                 Change::Favorite(_) => "UPDATE clips SET favorite=?2 WHERE id=?1",
-                Change::Revoke => "UPDATE clips SET shared=0 WHERE id=?1",
+                Change::Revoke => "UPDATE clips SET shared=0,share_until=0 WHERE id=?1",
                 Change::Delete => "DELETE FROM clips WHERE id=?1",
                 Change::AddTags | Change::RemoveTags => {
-                    "UPDATE clips SET tags=?2, shared=0 WHERE id=?1"
+                    "UPDATE clips SET tags=?2, shared=0,share_until=0 WHERE id=?1"
                 }
             })?;
             let mut remove_image = tx.prepare("DELETE FROM images WHERE id=?")?;
@@ -99,8 +101,9 @@ mod tests {
         let a = h.save(None, "a", "设计")?;
         let b = h.save(None, "b", "客户 设计")?;
         let c = h.save(None, "c", "客户")?;
+        h.set("mcp", "on")?;
         for id in [a, b, c] {
-            h.share(id, true)?;
+            h.grant(&h.review(id)?, crate::sharing::Term::Hour)?;
         }
         let ids = HashSet::from([a, b]);
         assert_eq!(History::apply(&mut h.0, &ids, AddTags, "#客户，客户")?, 1);

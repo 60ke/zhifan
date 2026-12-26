@@ -86,3 +86,55 @@ impl Target {
         sent == 4
     }
 }
+
+pub fn allows_history() -> bool {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::{
+        DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            RegisterClipboardFormatW,
+        },
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+    };
+    static FORMATS: OnceLock<[u32; 2]> = OnceLock::new();
+    let [exclude, allow] = *FORMATS.get_or_init(|| {
+        [
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "CanIncludeInClipboardHistory",
+        ]
+        .map(|name| {
+            let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
+            unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
+        })
+    });
+    if exclude == 0 || allow == 0 {
+        return false;
+    }
+    // Read only the documented DWORD opt-in flag while the clipboard is open.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        let ok = if IsClipboardFormatAvailable(exclude) != 0 {
+            false
+        } else if IsClipboardFormatAvailable(allow) == 0 {
+            true
+        } else {
+            let data = GetClipboardData(allow);
+            if data.is_null() || GlobalSize(data) < 4 {
+                false
+            } else {
+                let ptr = GlobalLock(data);
+                if ptr.is_null() {
+                    false
+                } else {
+                    let value = ptr.cast::<u32>().read_unaligned();
+                    GlobalUnlock(data);
+                    value == 1
+                }
+            }
+        };
+        CloseClipboard();
+        ok
+    }
+}

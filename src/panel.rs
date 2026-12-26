@@ -11,6 +11,7 @@ use zhifan::batch::Change;
 use zhifan::{
     Clip,
     search::{Filter as Kind, Search},
+    sharing::{Review, Term},
 };
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,7 @@ enum Command {
     Save(bool),
     Remove(i64),
     Share(i64, bool),
+    Grant(Term),
     Mcp(bool),
     Archive(bool),
     Cleanup(&'static str),
@@ -44,6 +46,7 @@ enum Command {
 
 pub struct Panel {
     selection: Selection,
+    review: Option<Review>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     native_target: Option<zhifan_native::Target>,
     model: Entity<Model>,
@@ -155,6 +158,7 @@ impl Panel {
         cx.on_release(|p, cx| p.images.release(cx)).detach();
         let mut p = Self {
             selection: Selection::default(),
+            review: None,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             native_target: None,
             #[cfg(target_os = "linux")]
@@ -272,7 +276,7 @@ impl Panel {
         {
             self.sway_target = None;
         }
-        if self.history && !query.is_empty() && self.editing.is_none() {
+        if self.history && !query.is_empty() && self.editing.is_none() && self.review.is_none() {
             self.search
                 .update(cx, |s, cx| s.set_value(query.to_owned(), w, cx));
         }
@@ -570,7 +574,25 @@ impl Panel {
             }
             Favorite(id) => db.favorite(id)?,
             Share(id, on) => {
-                db.share(id, on)?;
+                if on {
+                    self.review = Some(db.review(id)?);
+                    return Ok(());
+                }
+                db.revoke(id)?;
+                self.message = "已撤销共享".into();
+            }
+            Grant(term) => {
+                let Some(review) = &self.review else {
+                    return Ok(());
+                };
+                db.grant(review, term)?;
+                self.review = None;
+                self.message = match term {
+                    Term::QuarterHour => "已共享 15 分钟",
+                    Term::Hour => "已共享 1 小时",
+                    Term::UntilRevoked => "已共享至手动撤销",
+                }
+                .into();
             }
             Remove(id) => {
                 if !self.confirm_delete {
@@ -664,6 +686,7 @@ impl Panel {
                 return Ok(());
             }
             Back => {
+                self.review = None;
                 self.preview = None;
                 self.pending = None;
                 self.settings = false;
@@ -891,6 +914,12 @@ impl Render for Panel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
+                if p.review.is_some() {
+                    if key == "escape" {
+                        p.trigger(Back, w, cx);
+                    }
+                    return;
+                }
                 if p.selection.mode == Mode::Saving {
                     return;
                 }
@@ -1000,6 +1029,19 @@ impl Render for Panel {
         let root = root.when(!msg.is_empty() && self.editing.is_some(), |s| {
             s.child(msg.clone())
         });
+        if let Some(review) = &self.review {
+            return root.child(div().flex().flex_col().size_full().min_h_0().p_3().gap_2()
+                .child(line().child(btn("‹ 取消",Back)).child("确认共享给 MCP"))
+                .child("所有连接此数据库的本机 MCP 客户端都能读取以下全文、标签、时间和收藏状态。到期或撤销后，已读取的副本无法收回。")
+                .child(div().id("review-share").flex_1().min_h_0().overflow_y_scroll().rounded_lg().p_3().bg(gradient(surface))
+                    .child(div().text_color(rgb(accent)).child(format!("标签 · {}",if review.tags.is_empty(){"无"}else{&review.tags})))
+                    .child(div().mt_2().child(review.body.clone())))
+                .child(div().text_color(rgb(accent)).child(msg.clone()))
+                .child(line().flex_wrap().child("共享时长")
+                    .child(btn("15 分钟",Grant(Term::QuarterHour)).text_color(rgb(accent)))
+                    .child(btn("1 小时",Grant(Term::Hour)))
+                    .child(btn("直到手动撤销",Grant(Term::UntilRevoked)))));
+        }
         let count = self.selection.ids.len();
         if matches!(
             self.selection.mode,
@@ -1493,14 +1535,17 @@ impl Render for Panel {
                                 .child(btn("标签", Edit(id, true)))
                                 .child(btn(if r.favorite { "★" } else { "☆" }, Favorite(id)))
                                 .when(self.history && !r.image, |s| {
-                                    s.child(btn(
-                                        if r.shared {
-                                            "撤销共享"
-                                        } else {
-                                            "共享给 MCP"
-                                        },
-                                        Share(id, !r.shared),
-                                    ))
+                                    let label = if let Some(until) = &r.expires {
+                                        format!("撤销 · {until}")
+                                    } else if r.shared {
+                                        "撤销共享".into()
+                                    } else {
+                                        "共享给 MCP".into()
+                                    };
+                                    s.child(
+                                        btn(&label, Share(id, !r.shared))
+                                            .when(r.shared, |s| s.text_color(rgb(accent))),
+                                    )
                                 })
                         };
                         let info = || {
@@ -1561,7 +1606,11 @@ impl Render for Panel {
                                 .when(kind == "代码", |s| {
                                     s.font_family("monospace").text_size(px(13.))
                                 })
-                                .child(r.body.clone())
+                                .child(if single_line {
+                                    r.body.split_whitespace().collect::<Vec<_>>().join(" ")
+                                } else {
+                                    r.body.clone()
+                                })
                         };
                         div()
                             .flex_none()

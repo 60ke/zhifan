@@ -55,6 +55,29 @@ def check(path):
     history.set_input_focus(X.RevertToParent, X.CurrentTime)
     d.sync()
     time.sleep(0.35)
+    def remaining():
+        with sqlite3.connect(path) as db:
+            return db.execute(
+                "SELECT shared,max(0,share_until-unixepoch()) FROM clips WHERE id=3"
+            ).fetchone()
+
+    click(history, 1134, 109)
+    assert remaining() == (0, 0)
+    key("Escape")
+    assert remaining() == (0, 0)
+    click(history, 1134, 109)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE clips SET body='changed during review' WHERE id=3")
+    click(history, 110, 829)
+    assert remaining() == (0, 0)
+    key("Escape")
+    click(history, 1134, 109)
+    click(history, 110, 829)
+    shared, seconds = remaining()
+    assert shared == 0 and 895 <= seconds <= 900, remaining()
+    click(history, 1134, 109)
+    assert remaining() == (0, 0)
+    print("MCP review, cancel, concurrent edit, timed grant and revoke OK")
     click(history, 30, 61)
     click(history, 200, 110)
     key("Down")
@@ -100,7 +123,9 @@ with tempfile.TemporaryDirectory() as tmp:
     with sqlite3.connect(path) as db:
         db.executescript("""
         CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT,tags TEXT DEFAULT '',favorite INTEGER DEFAULT 0,shared INTEGER DEFAULT 0,created INTEGER DEFAULT (unixepoch()));
-        INSERT INTO clips(body,tags,shared) VALUES('one','test',1),('two','test',1),('three','test',1);
+        INSERT INTO clips(body,tags,shared) VALUES('one','test',1),('two','test',1),('three','test',0);
+        CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO settings VALUES('mcp','on');
         """)
     env = dict(os.environ, XDG_DATA_HOME=tmp)
     env.pop("WAYLAND_DISPLAY", None)

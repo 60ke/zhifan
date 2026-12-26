@@ -177,14 +177,9 @@ pub fn verify(expected: &Content) -> Result<()> {
 fn choose(types: &[String]) -> Option<&'static str> {
     if types.len() >= 128
         || types.iter().any(|v| {
-            matches!(
-                v.as_str(),
-                "x-kde-passwordManagerHint"
-                    | "application/x-kde-passwordManagerHint"
-                    | "application/x-kde-onlyReplaceEmpty"
-                    | "application/x-keepassxc"
-                    | "application/x-qt-windows-mime;value=\"Clipboard Viewer Ignore\""
-            )
+            super::x11_privacy::PRIVATE_TARGETS
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(v))
         })
     {
         return None;

@@ -8052,6 +8052,7 @@ dependencies = [
  "global-hotkey",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "windows-sys 0.59.0",
 ]
 

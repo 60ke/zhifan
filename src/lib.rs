@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod batch;
 pub mod search;
+pub mod sharing;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ pub struct Clip {
     pub shared: bool,
     pub time: String,
     pub image: bool,
+    #[serde(skip)]
+    pub expires: Option<String>,
 }
 
 fn normalize(tags: &str) -> String {
@@ -66,6 +69,7 @@ impl History {
           WHERE NOT EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=clips.id);
         CREATE INDEX IF NOT EXISTS clips_created ON clips(created,id);",
         )?;
+        sharing::migrate(&db)?;
         Ok(Self(db))
     }
     pub fn data_version(&self) -> Result<i64> {
@@ -97,7 +101,7 @@ impl History {
             // Sharing authorizes a snapshot. Never silently publish a subsequent edit.
             ensure!(
                 self.0.execute(
-                    "UPDATE clips SET body=?,tags=?,shared=0 WHERE id=?",
+                    "UPDATE clips SET body=?,tags=?,shared=0,share_until=0 WHERE id=?",
                     params![body, tags, id]
                 )? == 1,
                 "记录不存在"
@@ -161,17 +165,6 @@ impl History {
             .execute("UPDATE clips SET favorite=NOT favorite WHERE id=?", [id])?;
         Ok(())
     }
-    pub fn share(&self, id: i64, enabled: bool) -> Result<()> {
-        self.0
-            .execute("UPDATE clips SET shared=? WHERE id=?", params![enabled, id])?;
-        Ok(())
-    }
-    pub fn revoke_all(&self) -> Result<usize> {
-        Ok(self
-            .0
-            .execute("UPDATE clips SET shared=0 WHERE shared=1", [])?)
-    }
-
     // Retention is opt-in and never deletes favorites. Keep image data and metadata atomic.
     pub fn expire(&self) -> Result<usize> {
         match self.setting("retention").as_deref() {
@@ -238,14 +231,20 @@ impl History {
     // MCP has a separate, permission-gated query. It never uses UI search results.
     fn shared_query(&self, q: &str) -> Result<Vec<Clip>> {
         let q = q.trim();
-        let mut stmt=self.0.prepare("SELECT id,body,tags,favorite,shared,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0
-        FROM clips WHERE shared AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
+        // Older installations have no deadlines until the GUI upgrades the database.
+        let grant = if sharing::has_deadline(&self.0)? {
+            "(shared=1 OR share_until>unixepoch())"
+        } else {
+            "shared=1"
+        };
+        let mut stmt=self.0.prepare(&format!("SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL
+        FROM clips WHERE {grant} AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
         AND (SELECT value FROM settings WHERE key='mcp')='on'
         AND (favorite OR created >= unixepoch() - 86400 * COALESCE(
             (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
         AND CASE WHEN ?1 THEN instr(' '||lower(tags)||' ',' '||lower(?2)||' ')
         ELSE instr(lower(body),lower(?2)) OR instr(lower(tags),lower(?2)) END
-        ORDER BY created DESC,id DESC LIMIT 20")?;
+        ORDER BY created DESC,id DESC LIMIT 20"))?;
         let rows = stmt.query_map(
             params![q.starts_with('#'), q.strip_prefix('#').unwrap_or(q)],
             Clip::from_row,
@@ -275,7 +274,7 @@ mod tests {
         let id = h.save_png(png, "图片", "test").unwrap();
         assert_eq!(h.png(id).unwrap(), png);
         h.set("mcp", "on").unwrap();
-        h.share(id, true).unwrap();
+        assert!(h.review(id).is_err());
         assert!(h.shared_query("").unwrap().is_empty());
         let duplicate = h.duplicate(id, "副本", "新").unwrap();
         h.delete(id).unwrap();
@@ -302,7 +301,8 @@ mod tests {
         let exposed = || h.shared_query("").unwrap().len();
         h.set("mcp", "on").unwrap();
         assert_eq!(exposed(), 0);
-        h.share(id, true).unwrap();
+        h.grant(&h.review(id).unwrap(), sharing::Term::UntilRevoked)
+            .unwrap();
         assert_eq!(exposed(), 1);
         h.set("mcp", "off").unwrap();
         assert_eq!(exposed(), 0);
@@ -329,7 +329,9 @@ mod tests {
         assert_eq!(h.cleanup(Some("clear")).unwrap(), 1);
         assert_eq!(h.body(star).unwrap(), "keep");
         assert_eq!(h.setting("retention").unwrap(), "7");
-        h.share(star, true).unwrap();
+        h.set("mcp", "on").unwrap();
+        h.grant(&h.review(star).unwrap(), sharing::Term::UntilRevoked)
+            .unwrap();
         assert_eq!(h.revoke_all().unwrap(), 1);
         assert!(!h.list("", false).unwrap()[0].shared);
     }
