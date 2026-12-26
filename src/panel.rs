@@ -30,6 +30,15 @@ const TYPES: [(&str, Kind); 6] = [
     ("无标签", Kind::Untagged),
 ];
 
+enum ListMenu {
+    Types(usize),
+    Tags {
+        id: i64,
+        names: Vec<String>,
+        index: usize,
+    },
+}
+
 enum Dismissal {
     Cancel,
     Copied,
@@ -87,6 +96,7 @@ enum Command {
     Zoom(viewer::Zoom),
     Read(reader::Action),
     ChooseType,
+    CardTags(i64),
     ClearTagFilter,
     Filter(Kind),
 }
@@ -198,6 +208,7 @@ enum PendingStep {
 }
 
 enum PendingView {
+    CardTags,
     Merge,
     OtherWindow,
     Locate,
@@ -209,6 +220,7 @@ enum PendingView {
 impl PendingView {
     fn from_key(key: &str) -> Option<Self> {
         match key {
+            "g" => Some(Self::CardTags),
             "l" => Some(Self::Locate),
             "space" => Some(Self::Preview),
             "e" => Some(Self::Body),
@@ -222,6 +234,7 @@ impl PendingView {
             Self::Merge if id.is_some() => Manage(Bulk::Combine),
             Self::Merge => return None,
             Self::OtherWindow => SwitchWindow,
+            Self::CardTags => CardTags(id?),
             Self::Locate => Locate(id?),
             Self::Preview => Preview(id?),
             Self::Body => Edit(id?, false),
@@ -294,7 +307,7 @@ pub struct Panel {
     realign: bool,
     starred: bool,
     filter: Kind,
-    type_menu: Option<usize>,
+    list_menu: Option<ListMenu>,
     preview: Option<(i64, reader::Reader, PreviewMode)>,
     preview_favorite: Option<bool>,
     span: f64,
@@ -458,7 +471,7 @@ impl Panel {
                 return;
             }
             p.cancel_submit();
-            if p.type_menu.take().is_some() || p.seek.number.is_some() || p.seek.dragging() {
+            if p.list_menu.take().is_some() || p.seek.number.is_some() || p.seek.dragging() {
                 p.seek.clear();
                 cx.notify();
             }
@@ -507,7 +520,7 @@ impl Panel {
             realign: false,
             starred: view.criteria.favorites,
             filter: view.criteria.filter,
-            type_menu: None,
+            list_menu: None,
             preview: None,
             preview_favorite: None,
             span: 0.,
@@ -669,7 +682,7 @@ impl Panel {
         self.seek.clear();
         self.hidden = true;
         self.pending_paste.cancel();
-        self.type_menu = None;
+        self.list_menu = None;
         self.cancel_submit();
         self.gesture = ScrollGesture::default();
         self.last_frame = None;
@@ -1130,6 +1143,43 @@ impl Panel {
             .push((self.criteria.clone(), self.anchor_for(id)));
     }
 
+    fn tag_menu_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(ListMenu::Tags { id, names, index }) = &mut self.list_menu else {
+            return;
+        };
+        let last = names.len().saturating_sub(1);
+        match key {
+            "escape" => self.list_menu = None,
+            "left" | "up" => *index = index.saturating_sub(1),
+            "right" | "down" => *index = (*index + 1).min(last),
+            "home" => *index = 0,
+            "end" => *index = last,
+            "t" => {
+                let id = *id;
+                self.list_menu = None;
+                if self.active_clip() == Some(id) {
+                    self.trigger(Edit(id, true), w, cx);
+                } else {
+                    self.message = "当前记录已变化，请重新选择".into();
+                }
+            }
+            "enter" | "space" => {
+                let id = *id;
+                let tag = names.get(*index).cloned();
+                self.list_menu = None;
+                if let Some(tag) = tag {
+                    if self.active_clip() == Some(id) {
+                        self.browse_tag(id, &tag, w, cx);
+                    } else {
+                        self.message = "当前记录已变化，请重新选择".into();
+                    }
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn browse_tag(&mut self, id: i64, tag: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.selection.mode != Mode::Off || self.row_index(id).is_none() {
             return;
@@ -1218,7 +1268,7 @@ impl Panel {
     fn restore_view(&mut self, view: HistoryView, w: &mut Window, cx: &mut Context<Self>) {
         self.seek.clear();
         self.preview = None;
-        self.type_menu = None;
+        self.list_menu = None;
         self.reset_position(view.anchor);
         self.focus.focus(w);
         self.search = Self::search_field(view.criteria.text, w, cx);
@@ -1835,7 +1885,26 @@ impl Panel {
             }
             ChooseType => {
                 self.stop_wheel();
-                self.type_menu = TYPES.iter().position(|(_, kind)| *kind == self.filter);
+                self.list_menu = TYPES
+                    .iter()
+                    .position(|(_, kind)| *kind == self.filter)
+                    .map(ListMenu::Types);
+                return Ok(());
+            }
+            CardTags(id) => {
+                self.stop_wheel();
+                let clip = Search::default().preview(db, id)?;
+                let (labels, _) = self.matcher.card_tags(&clip.tags);
+                let names = labels
+                    .split_whitespace()
+                    .filter_map(|label| label.strip_prefix('#'))
+                    .map(str::to_owned)
+                    .collect();
+                self.list_menu = Some(ListMenu::Tags {
+                    id,
+                    names,
+                    index: 0,
+                });
                 return Ok(());
             }
             ClearTagFilter => {
@@ -2058,7 +2127,7 @@ impl Panel {
             editor.saving_image = None;
         }
         self.seek.clear();
-        self.type_menu = None;
+        self.list_menu = None;
         // Resolve rapid navigation against the source window's page size and result IDs
         // before transferring the selection. Never forward a pending copy.
         if a == SwitchWindow
@@ -2296,13 +2365,30 @@ impl Render for Panel {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
                 let type_index = key.parse::<usize>().ok().filter(|i| *i < TYPES.len());
-                if let Some(index) = p.type_menu {
+                if let Some(ListMenu::Tags { .. }) = p.list_menu {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    if !mods.alt
+                        && !mods.control
+                        && !mods.platform
+                        && !mods.shift
+                        && (!e.is_held || !matches!(key, "enter" | "space"))
+                    {
+                        p.tag_menu_key(key, w, cx);
+                    }
+                    return;
+                }
+                if let Some(ListMenu::Types(index)) = p.list_menu {
                     w.prevent_default();
                     cx.stop_propagation();
                     match key {
-                        "escape" => p.type_menu = None,
-                        "left" | "up" => p.type_menu = Some(index.saturating_sub(1)),
-                        "right" | "down" => p.type_menu = Some((index + 1).min(TYPES.len() - 1)),
+                        "escape" => p.list_menu = None,
+                        "left" | "up" => {
+                            p.list_menu = Some(ListMenu::Types(index.saturating_sub(1)))
+                        }
+                        "right" | "down" => {
+                            p.list_menu = Some(ListMenu::Types((index + 1).min(TYPES.len() - 1)))
+                        }
                         "enter" | "space" if !e.is_held => p.trigger(Filter(TYPES[index].1), w, cx),
                         _ if !mods.alt && !mods.shift && !e.is_held => {
                             if let Some(i) = type_index {
@@ -2323,6 +2409,10 @@ impl Render for Panel {
                 let picking = p.searching.as_ref().is_some_and(SearchTask::picking);
                 if (copy.is_some()
                     || select_all
+                    || (key == "escape"
+                        && p.searching
+                            .as_ref()
+                            .is_some_and(|task| matches!(task.view, Some(PendingView::CardTags))))
                     || (extend && movement.is_some())
                     || (picking && matches!(key, "escape" | "space" | "enter"))
                     || ((movement.is_some() || pending_view.is_some())
@@ -2344,9 +2434,9 @@ impl Render for Panel {
                 {
                     w.prevent_default();
                     cx.stop_propagation();
-                    // Once a merge preview is requested, an early Enter must
-                    // neither toggle an endpoint nor confirm unseen content.
-                    if matches!(task.view, Some(PendingView::Merge)) {
+                    // Don't let keys meant for a pending overlay accidentally
+                    // navigate or copy a row in the underlying list.
+                    if matches!(task.view, Some(PendingView::Merge | PendingView::CardTags)) {
                         if key == "escape" {
                             task.view = None;
                         }
@@ -2811,6 +2901,7 @@ impl Render for Panel {
                         return;
                     }
                     let action = match key {
+                        "g" if *mods == Modifiers::default() && !e.is_held => CardTags(id),
                         "space" => Preview(id),
                         "enter" if *mods == Modifiers::default() => Copy(id),
                         "e" => Edit(id, false),
@@ -3426,7 +3517,62 @@ impl Render for Panel {
         if narrow {
             types[0].0 = "不限";
         }
-        let type_menu = self.type_menu.map(|index| {
+        let list_menu = self.list_menu.as_ref().map(|menu| {
+            let bar = line()
+                .p_1()
+                .rounded_lg()
+                .shadow_lg()
+                .bg(gradient(back))
+                .border_1()
+                .border_color(rgba(edge));
+            let content = match menu {
+                ListMenu::Types(index) => {
+                    bar.children(types.into_iter().enumerate().map(|(i, (name, kind))| {
+                        control(name, Filter(kind))
+                            .when(i == *index, |s| s.bg(rgb(card)).text_color(rgb(accent)))
+                    }))
+                }
+                ListMenu::Tags { names, index, .. } => {
+                    let item = |label: String, key: &'static str| {
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0x77889935)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |p, _, w, cx| {
+                                    cx.stop_propagation();
+                                    w.prevent_default();
+                                    p.tag_menu_key(key, w, cx);
+                                }),
+                            )
+                            .child(label)
+                    };
+                    if let Some(name) = names.get(*index) {
+                        bar.child(item("‹".into(), "left"))
+                            .child(
+                                item(format!("#{name}"), "enter")
+                                    .truncate()
+                                    .max_w(px((width - 168.).clamp(110., 520.)))
+                                    .text_color(rgb(accent))
+                                    .bg(rgb(card)),
+                            )
+                            .child(item("›".into(), "right"))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(muted))
+                                    .child(format!("{}/{}", index + 1, names.len())),
+                            )
+                            .child(item("×".into(), "escape"))
+                    } else {
+                        bar.child(item("暂无标签 · 按 T 编辑".into(), "t"))
+                            .child(item("×".into(), "escape"))
+                    }
+                }
+            };
             div()
                 .absolute()
                 .inset_0()
@@ -3440,23 +3586,11 @@ impl Render for Panel {
                     cx.listener(|p, _, w, cx| {
                         w.prevent_default();
                         cx.stop_propagation();
-                        p.type_menu = None;
+                        p.list_menu = None;
                         cx.notify();
                     }),
                 )
-                .child(
-                    line()
-                        .p_1()
-                        .rounded_lg()
-                        .shadow_lg()
-                        .bg(gradient(back))
-                        .border_1()
-                        .border_color(rgba(edge))
-                        .children(types.into_iter().enumerate().map(|(i, (name, kind))| {
-                            control(name, Filter(kind))
-                                .when(i == index, |s| s.bg(rgb(card)).text_color(rgb(accent)))
-                        })),
-                )
+                .child(content)
         });
         let search = line()
             .flex_1()
@@ -3751,7 +3885,7 @@ impl Render for Panel {
                         ),
                 )
                 .children(picker)
-                .children(type_menu);
+                .children(list_menu);
         }
         let shift = px((start as f64 * self.step - self.offset) as f32);
         let list = div()
@@ -4102,7 +4236,7 @@ impl Render for Panel {
             ),
         )
         .children(picker)
-        .children(type_menu)
+        .children(list_menu)
     }
 }
 
