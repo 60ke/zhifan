@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Zhifan
+Name[zh_CN]=知返
+GenericName=Clipboard Manager
+GenericName[zh_CN]=剪贴板管理器
+Comment=Search and organize clipboard history
+Comment[zh_CN]=搜索、预览和整理剪贴板历史
+Exec=zhifan
+Icon=zhifan
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;paste;history;
+StartupWMClass=zhifan
