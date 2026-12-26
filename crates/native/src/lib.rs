@@ -1,5 +1,7 @@
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod binding;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+mod focus;
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 mod platform;

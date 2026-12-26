@@ -1,3 +1,4 @@
+use crate::focus::Focus;
 use global_hotkey::hotkey::Modifiers;
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -10,12 +11,12 @@ pub fn revision() -> Option<u32> {
     (seq != 0).then_some(seq)
 }
 #[derive(PartialEq)]
-pub struct Target {
+struct WindowId {
     window: HWND,
     pid: u32,
     thread: u32,
 }
-impl Target {
+impl WindowId {
     fn identify(window: HWND) -> Option<Self> {
         let mut pid = 0;
         unsafe {
@@ -33,18 +34,47 @@ impl Target {
     fn current() -> Option<Self> {
         Self::identify(unsafe { GetForegroundWindow() })
     }
-    pub fn capture(_paste: bool) -> Option<Self> {
-        Self::current().filter(|t| t.pid != std::process::id())
+    fn focus(&self) -> Option<Focus<HWND>> {
+        let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        let busy = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE;
+        if unsafe { GetGUIThreadInfo(self.thread, &mut info) } == 0
+            || info.flags & busy != 0
+            || info.hwndActive != self.window
+            || info.hwndFocus.is_null()
+            || unsafe { GetAncestor(info.hwndFocus, GA_ROOT) } != self.window
+        {
+            return None;
+        }
+        Some(Focus {
+            window: info.hwndActive,
+            control: info.hwndFocus,
+        })
+    }
+}
+
+pub struct Target {
+    original: WindowId,
+    focus: Option<Focus<HWND>>,
+}
+impl Target {
+    pub fn capture(paste: bool) -> Option<Self> {
+        let original = WindowId::current().filter(|t| t.pid != std::process::id())?;
+        let focus = if paste { original.focus() } else { None };
+        Some(Self { original, focus })
     }
     pub fn can_paste(&self) -> bool {
-        true
+        self.focus.is_some()
     }
     pub fn restore(&self) -> bool {
-        Self::current().is_some_and(|t| t.pid == std::process::id())
-            && Self::identify(self.window).as_ref() == Some(self)
-            && unsafe { SetForegroundWindow(self.window) != 0 }
+        WindowId::current().is_some_and(|t| t.pid == std::process::id())
+            && WindowId::identify(self.original.window).as_ref() == Some(&self.original)
+            && unsafe { SetForegroundWindow(self.original.window) != 0 }
     }
     pub fn paste(self, seq: u32, valid: impl FnOnce() -> bool) -> bool {
+        let Some(focus) = self.focus else {
+            return false;
+        };
         let keys = [
             VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V, VK_B, VK_Z,
         ];
@@ -72,7 +102,11 @@ impl Target {
                 },
             },
         });
-        if revision() != Some(seq) || Self::current() != Some(self) || !valid() {
+        if !focus.unchanged(self.original.focus())
+            || WindowId::current() != Some(self.original)
+            || revision() != Some(seq)
+            || !valid()
+        {
             return false;
         }
         let size = std::mem::size_of::<INPUT>() as i32;
@@ -204,5 +238,63 @@ pub fn reposition(
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
         ) != 0)
             .then_some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn switching_edit_controls_invalidates_paste() {
+        struct Dialog(HWND);
+        impl Drop for Dialog {
+            fn drop(&mut self) {
+                unsafe {
+                    DestroyWindow(self.0);
+                }
+            }
+        }
+        // Use built-in controls on this test thread. Never send keys or
+        // touch the real clipboard, even if another app takes the focus.
+        unsafe {
+            let create = |class, style, y, parent| {
+                let hwnd = CreateWindowExW(
+                    0,
+                    class,
+                    std::ptr::null(),
+                    style,
+                    0,
+                    y,
+                    260,
+                    110,
+                    parent,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+                assert!(!hwnd.is_null());
+                hwnd
+            };
+            let dialog = Dialog(create(
+                windows_sys::w!("STATIC"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                std::ptr::null_mut(),
+            ));
+            let edit = |y| create(windows_sys::w!("EDIT"), WS_CHILD | WS_VISIBLE, y, dialog.0);
+            let first = edit(0);
+            let second = edit(32);
+            SetFocus(first);
+            let window = WindowId::identify(dialog.0).unwrap();
+            let original = window.focus().unwrap();
+            assert_eq!(original.control, first);
+            SetFocus(second);
+            assert_eq!(window.focus().unwrap().control, second);
+            assert!(!original.unchanged(window.focus()));
+            SetFocus(first);
+            assert!(original.unchanged(window.focus()));
+        }
     }
 }

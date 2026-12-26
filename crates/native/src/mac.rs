@@ -1,3 +1,4 @@
+use crate::focus::Focus;
 use core_foundation::{
     base::{CFType, CFTypeRef, TCFType},
     string::{CFString, CFStringRef},
@@ -15,6 +16,7 @@ pub fn revision() -> Option<isize> {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementCopyAttributeValue(app: CFTypeRef, key: CFStringRef, out: *mut CFTypeRef) -> i32;
     fn CGEventSourceFlagsState(state: i32) -> u64;
@@ -35,12 +37,22 @@ fn current() -> Option<Retained<NSRunningApplication>> {
 fn owned(ptr: CFTypeRef) -> Option<CFType> {
     (!ptr.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(ptr) })
 }
-fn focused(pid: i32) -> Option<CFType> {
+fn focused(pid: i32) -> Option<Focus<CFType>> {
     if !unsafe { AXIsProcessTrusted() } {
         return None;
     }
     let app = owned(unsafe { AXUIElementCreateApplication(pid) })?;
-    let key = CFString::new("AXFocusedWindow");
+    // Bound each synchronous request to an unresponsive application.
+    if unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 0.1) } != 0 {
+        return None;
+    }
+    Some(Focus {
+        window: attribute(&app, "AXFocusedWindow")?,
+        control: attribute(&app, "AXFocusedUIElement")?,
+    })
+}
+fn attribute(app: &CFType, name: &str) -> Option<CFType> {
+    let key = CFString::new(name);
     let mut out = std::ptr::null();
     let status = unsafe {
         AXUIElementCopyAttributeValue(app.as_CFTypeRef(), key.as_concrete_TypeRef(), &mut out)
@@ -53,7 +65,7 @@ fn focused(pid: i32) -> Option<CFType> {
 pub struct Target {
     app: Retained<NSRunningApplication>,
     pid: i32,
-    window: Option<CFType>,
+    focus: Option<Focus<CFType>>,
 }
 impl Target {
     pub fn capture(paste: bool) -> Option<Self> {
@@ -65,11 +77,11 @@ impl Target {
         Some(Self {
             app,
             pid,
-            window: if paste { focused(pid) } else { None },
+            focus: if paste { focused(pid) } else { None },
         })
     }
     pub fn can_paste(&self) -> bool {
-        self.window.is_some()
+        self.focus.is_some()
     }
     #[allow(deprecated)]
     pub fn restore(&self) -> bool {
@@ -81,14 +93,14 @@ impl Target {
                 .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
     }
     pub fn paste(self, seq: isize, valid: impl FnOnce() -> bool) -> bool {
-        let Some(window) = self.window else {
+        let Some(focus) = self.focus else {
             return false;
         };
         let event = |down| owned(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 9, down) });
         let (Some(down), Some(up)) = (event(true), event(false)) else {
             return false;
         };
-        if focused(self.pid) != Some(window)
+        if !focus.unchanged(focused(self.pid))
             || self.app.isTerminated()
             || current().is_none_or(|a| a != self.app)
             || revision() != Some(seq)

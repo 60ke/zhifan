@@ -602,7 +602,11 @@ impl Panel {
                 } else if target.can_paste() {
                     "回车粘贴"
                 } else {
-                    "未能确认焦点窗口 · 仅复制，请检查辅助功能权限"
+                    #[cfg(target_os = "macos")]
+                    let reason = "无法确认焦点控件 · 仅复制，请检查辅助功能权限";
+                    #[cfg(target_os = "windows")]
+                    let reason = "无法确认焦点控件 · 仅复制";
+                    reason
                 }
                 .into();
             cx.notify();
