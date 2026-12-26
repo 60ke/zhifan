@@ -190,7 +190,7 @@ cargo run --locked
 
 ### 搜索正文与标签
 
-输入关键词或应用标签后，列表可能短暂显示「正在查找」。此时在搜索框按回车，知返会等本次查询返回后复制首条匹配记录。在列表按回车则复制选中的记录。若列表仍在刷新，按 Ctrl+C 可在结果返回后只复制选中项并保持窗口打开。按 Alt+数字时，知返会先完成已按下的方向键、翻页或 Home、End 操作，再按新画面上的编号复制。编号超出可见范围时不复制。超过 500 毫秒仍未完成时，需要再次按回车。更换关键词、用方向键移动列表选择、切换窗口或开始新查询会取消等待中的复制。没有匹配项时，剪贴板保持原样。
+输入关键词或应用标签后，列表可能短暂显示「正在查找」。搜索框和列表中的回车都复制当前选中的记录。新查询默认选中第一条，查询完成前按回车会等待结果。用 Ctrl+F 或 / 回到搜索框但没有修改关键词时，回车仍复制选中项。选中项已删除或不再匹配时，需要重新选择。若列表仍在刷新，按 Ctrl+C 可在结果返回后只复制选中项并保持窗口打开。按 Alt+数字时，知返会先完成已按下的方向键、翻页或 Home、End 操作，再按新画面上的编号复制。编号超出可见范围时不复制。超过 500 毫秒仍未完成时，需要再次按回车。更换关键词、用方向键移动列表选择、切换窗口或开始新查询会取消等待中的复制。没有匹配项时，剪贴板保持原样。
 
 在快捷面板、全部历史和 MCP 的 `search_history` 中使用同一套查询语法。MCP 只查当前授权的文本，最多返回 20 条。界面会[高亮命中的正文与标签](design/runtime-matches.png)。
 
@@ -545,6 +545,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_arrows.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_selection.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_range.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan

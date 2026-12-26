@@ -391,7 +391,7 @@ impl Panel {
                 }
                 if let Some(task) = &mut p.searching {
                     task.submit(p.search.read(cx).focus_handle(cx), ListCopy::Activate);
-                } else if let Some(&id) = p.ids.first() {
+                } else if let Some(&id) = p.ids.get(p.selected) {
                     p.trigger(Command::Copy(id), w, cx)
                 }
             }
@@ -1466,6 +1466,9 @@ impl Panel {
                 let Some(task) = p.searching.take() else {
                     return;
                 };
+                // Enter in a refocused search field targets the visible selection.
+                // A background refresh may move it, even from the very first slot.
+                let submitted_selection = task.submit.is_some() && !p.ids.is_empty();
                 p.cards.clear();
                 if let Some((id, _, _)) = &p.preview {
                     p.preview_favorite = p.model.read(cx).db.is_favorite(*id).ok();
@@ -1530,6 +1533,7 @@ impl Panel {
                         {
                             let old = p.selected;
                             let follow_head = old == 0
+                                && !submitted_selection
                                 && p.selection.mode == Mode::Off
                                 && p.saved_results.is_empty()
                                 && !matches!(p.list_menu, Some(ListMenu::Tags { .. }))
@@ -1592,7 +1596,11 @@ impl Panel {
                     && p.pending_location.is_none()
                     && !p.location_missing
                 {
-                    let mut index = if task.from_selection { p.selected } else { 0 };
+                    let mut index = if task.from_selection || submitted_selection {
+                        p.selected
+                    } else {
+                        0
+                    };
                     if !p.ids.is_empty() && !task.moves.is_empty() && p.focus.is_focused(w) {
                         let last = p.ids.len() - 1;
                         for step in task.moves {
