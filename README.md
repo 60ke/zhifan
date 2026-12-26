@@ -80,6 +80,15 @@ cargo run --locked
 - 原始文本、修改内容和标签明文写入本机 SQLite 的独立表。草稿不进入历史搜索、JSON 导出或 MCP 查询。已共享的原记录仍按原授权可读。图片只暂存说明和标签，删除原记录会一起删除恢复副本。
 - 最后一次暂存后 24 小时内可恢复。到期即停止提供恢复，应用启动时及运行期间每小时清理一次。保存、另存、放弃修改、撤销回原内容或点击「停止并清除暂存」会清除对应副本。停止暂存后仍能继续编辑。
 
+### 浏览和复用标签
+
+在全部历史点[浏览标签](design/runtime-tags.png)，或在快捷面板、历史列表、编辑器和批量标签输入框按 Ctrl+G（macOS 可用 ⌘G）。点击多个标签后再应用，按 Esc 或点击浮层外部取消。
+
+- 列表按全部历史中使用标签的记录数排序，区分原始拼写。每次打开在后台重新统计，不包含尚未保存的修改。每页最多显示 36 个标签。
+- 输入标签名会优先显示拼写相同的结果，再显示忽略大小写的完整匹配、前缀、部分匹配。输入后按回车会选中当前页第一项并应用。查找框为空时，回车只应用已选项。
+- 从列表进入，选择最多 16 个标签，点击「应用筛选」。保留原有关键词、收藏和类型条件，筛选时忽略大小写。只希望移除标签条件时，点击「清空选择」后应用。
+- 从编辑器或批量标签页点「已有标签」，选好后点「填入标签」。单条编辑仍需保存，批量整理仍需选择添加或移除。批量移除按原始拼写匹配。
+
 ### 批量整理
 
 在「全部历史」点「多选」，或按住 Ctrl（macOS 可用 ⌘）点一条记录。单击切换选中状态，按住 Shift 再点另一条可以连续选择。宽窗口单行显示内容、标签、时间和操作，窄窗口自动换为双行。快捷面板保持单击复制。
@@ -159,6 +168,7 @@ zhifan --import "$HOME/pasto-export.json"
 | Space | 预览全文或图片，再按返回 |
 | L | 将当前筛选结果定位到完整历史，按 Esc 返回 |
 | E、T | 编辑正文、编辑标签 |
+| Ctrl+G | 浏览或复用已有标签 |
 | Ctrl+S、Ctrl+Shift+S | 编辑器中保存、另存为新记录 |
 | Enter、单击卡片、Alt+数字 | 复制所选项或当前视口对应的卡片 |
 | Esc | 逐级退出预览、编辑或输入，最后收起面板 |
@@ -203,6 +213,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
 # 在独立无头 Sway 会话中

@@ -4,6 +4,7 @@ pub mod edit;
 mod recovery;
 pub mod search;
 pub mod sharing;
+pub mod tags;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::PathBuf;

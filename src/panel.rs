@@ -1,3 +1,4 @@
+mod picker;
 mod pictures;
 mod selection;
 use super::*;
@@ -17,6 +18,7 @@ use zhifan::{
 #[derive(Clone, Copy)]
 enum Command {
     Manage(Bulk),
+    Pick(picker::Action),
     Home,
     Starred,
     ShowHistory,
@@ -88,6 +90,7 @@ impl Editor {
 
 pub struct Panel {
     selection: Selection,
+    picker: Option<picker::Picker>,
     review: Option<Review>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     native_target: Option<zhifan_native::Target>,
@@ -267,6 +270,7 @@ impl Panel {
             search,
             tags,
             editing: None,
+            picker: None,
             recoverable: [false; 2],
             pending: None,
             archiving: false,
@@ -433,6 +437,7 @@ impl Panel {
     }
 
     pub fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.picker = None;
         if let Some(editor) = &mut self.editing {
             if editor.dirty(cx) {
                 editor.prompt = Some(Prompt::Discard);
@@ -484,7 +489,12 @@ impl Panel {
         {
             self.sway_target = None;
         }
-        if self.history && !query.is_empty() && self.editing.is_none() && self.review.is_none() {
+        if self.history
+            && !query.is_empty()
+            && self.picker.is_none()
+            && self.editing.is_none()
+            && self.review.is_none()
+        {
             self.focus.focus(w);
             self.search = Self::search_field(query.to_owned(), w, cx);
             self.search_changed(w, cx);
@@ -1044,7 +1054,7 @@ impl Panel {
                 }
                 return Ok(());
             }
-            Locate(_) | ReturnResults | Manage(_) | Edit(..) | Recover | Close | Quit
+            Locate(_) | ReturnResults | Pick(_) | Manage(_) | Edit(..) | Recover | Close | Quit
             | Archive(_) => {
                 unreachable!()
             }
@@ -1125,6 +1135,10 @@ impl Panel {
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
         if self.selection.mode == Mode::Saving {
+            return;
+        }
+        if let Pick(action) = a {
+            self.pick(action, w, cx);
             return;
         }
         if let Manage(action) = a {
@@ -1312,6 +1326,27 @@ impl Render for Panel {
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
+                if p.picker.is_some() {
+                    if key == "escape" {
+                        p.pick(picker::Action::Cancel, w, cx);
+                    }
+                    return;
+                }
+                if key == "g"
+                    && (mods.control || mods.platform)
+                    && !mods.alt
+                    && !mods.shift
+                    && !p.settings
+                    && p.review.is_none()
+                    && p.preview.is_none()
+                    && matches!(p.selection.mode, Mode::Off | Mode::Tags)
+                    && p.editing.as_ref().is_none_or(|e| e.prompt.is_none())
+                {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    p.pick(picker::Action::Open, w, cx);
+                    return;
+                }
                 if p.editing.is_some() && key == "s" && (mods.control || mods.platform) && !mods.alt
                 {
                     cx.stop_propagation();
@@ -1459,6 +1494,39 @@ impl Render for Panel {
         } else {
             &self.message
         };
+        let picker = self.picker.as_ref().map(|view| {
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_xl()
+                .bg(rgba(0x101a305c))
+                .p_1()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|p, _, w, cx| {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        p.pick(picker::Action::Cancel, w, cx);
+                    }),
+                )
+                .child(
+                    view.render(btn, card, accent, muted)
+                        .w(px(700.))
+                        .max_w_full()
+                        .max_h_full()
+                        .p_3()
+                        .bg(gradient(back))
+                        .rounded_xl()
+                        .shadow_lg()
+                        .border_1()
+                        .border_color(rgba(edge))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+        });
         if let Some(review) = &self.review {
             return root.child(div().flex().flex_col().size_full().min_h_0().p_3().gap_2()
                 .child(line().child(btn("‹ 取消",Back)).child("确认共享给 MCP"))
@@ -1487,32 +1555,35 @@ impl Render for Panel {
                 .p_4()
                 .rounded_xl()
                 .bg(gradient(surface));
-            let page = match self.selection.mode {
-                Mode::Saving => page.child(format!("正在处理 {count} 条记录…")),
-                Mode::Confirm => page
-                    .child(format!("永久删除选中的 {count} 条记录？"))
-                    .child("包括选中的收藏和图片。删除后无法撤销。")
-                    .child(
-                        line().child(btn("取消", Manage(Bulk::Cancel))).child(
-                            btn("确认永久删除", Manage(Bulk::Apply(Change::Delete)))
-                                .text_color(rgb(0xe04248)),
-                        ),
-                    ),
-                _ => page
-                    .child(format!("整理 {count} 条记录的标签"))
-                    .child(Input::new(&self.tags))
-                    .child("用空格或逗号分隔，修改标签会撤销对应记录的 MCP 共享。")
-                    .child(
-                        line()
-                            .child(btn("取消", Manage(Bulk::Cancel)))
-                            .child(btn("移除标签", Manage(Bulk::Apply(Change::RemoveTags))))
-                            .child(
-                                btn("添加标签", Manage(Bulk::Apply(Change::AddTags)))
-                                    .text_color(rgb(accent)),
+            let page =
+                match self.selection.mode {
+                    Mode::Saving => page.child(format!("正在处理 {count} 条记录…")),
+                    Mode::Confirm => page
+                        .child(format!("永久删除选中的 {count} 条记录？"))
+                        .child("包括选中的收藏和图片。删除后无法撤销。")
+                        .child(
+                            line().child(btn("取消", Manage(Bulk::Cancel))).child(
+                                btn("确认永久删除", Manage(Bulk::Apply(Change::Delete)))
+                                    .text_color(rgb(0xe04248)),
                             ),
-                    ),
-            };
-            return root.child(page.child(msg.clone()));
+                        ),
+                    _ => page
+                        .child(line().child(format!("整理 {count} 条记录的标签")).child(
+                            btn("已有标签", Pick(picker::Action::Open)).text_color(rgb(accent)),
+                        ))
+                        .child(Input::new(&self.tags))
+                        .child("用空格或逗号分隔，修改标签会撤销对应记录的 MCP 共享。")
+                        .child(
+                            line()
+                                .child(btn("取消", Manage(Bulk::Cancel)))
+                                .child(btn("移除标签", Manage(Bulk::Apply(Change::RemoveTags))))
+                                .child(
+                                    btn("添加标签", Manage(Bulk::Apply(Change::AddTags)))
+                                        .text_color(rgb(accent)),
+                                ),
+                        ),
+                };
+            return root.child(page.child(msg.clone())).children(picker);
         }
         if self.preview.is_none() {
             self.images.close_preview(w);
@@ -1714,40 +1785,57 @@ impl Render for Panel {
                     )),
             };
             let h = (f32::from(w.viewport_size().height) - 130.).clamp(72., 520.);
-            return root.child(
-                div()
-                    .id("editor")
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .child(actions.flex_wrap())
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_size(px(13.))
-                            .text_color(rgb(if self.message.is_empty() {
-                                muted
-                            } else {
-                                accent
-                            }))
-                            .child(if !self.message.is_empty() {
-                                self.message.clone()
-                            } else if editor.prompt == Some(Prompt::Discard) {
-                                "有未保存的修改，按 Esc 继续编辑".into()
-                            } else if editor.prompt == Some(Prompt::Protect) {
-                                "仅本次编辑 · 原文和修改将在本机明文暂存 24 小时，不共享给 MCP"
-                                    .into()
-                            } else if editor.protected && editor.prompt.is_none() {
-                                editor.status.clone()
-                            } else if editor.original.image {
-                                "编辑图片说明和标签，保留原图".into()
-                            } else {
-                                "修改正文或标签后，原有 MCP 共享将撤销".into()
-                            }),
-                    )
-                    .child(Input::new(&editor.body).h(px(h)))
-                    .child(div().mt_2().child(Input::new(&editor.tags).small())),
-            );
+            return root
+                .child(
+                    div()
+                        .id("editor")
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .child(actions.flex_wrap())
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_size(px(13.))
+                                .text_color(rgb(if self.message.is_empty() {
+                                    muted
+                                } else {
+                                    accent
+                                }))
+                                .child(if !self.message.is_empty() {
+                                    self.message.clone()
+                                } else if editor.prompt == Some(Prompt::Discard) {
+                                    "有未保存的修改，按 Esc 继续编辑".into()
+                                } else if editor.prompt == Some(Prompt::Protect) {
+                                    "仅本次编辑 · 原文和修改将在本机明文暂存 24 小时，不共享给 MCP"
+                                        .into()
+                                } else if editor.protected && editor.prompt.is_none() {
+                                    editor.status.clone()
+                                } else if editor.original.image {
+                                    "编辑图片说明和标签，保留原图".into()
+                                } else {
+                                    "修改正文或标签后，原有 MCP 共享将撤销".into()
+                                }),
+                        )
+                        .child(Input::new(&editor.body).h(px(h)))
+                        .child(
+                            line()
+                                .mt_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&editor.tags).small()),
+                                )
+                                .when(editor.prompt.is_none(), |s| {
+                                    s.child(
+                                        btn("已有标签", Pick(picker::Action::Open))
+                                            .text_color(rgb(accent)),
+                                    )
+                                }),
+                        ),
+                )
+                .children(picker);
         }
         let vertical = self.side || self.history;
         let size = w.viewport_size();
@@ -1973,31 +2061,34 @@ impl Render for Panel {
                                 s.bg(rgb(card)).text_color(rgb(accent))
                             })
                         }),
-                    ),
+                    )
+                    .child(btn("浏览标签", Pick(picker::Action::Open)).text_color(rgb(accent))),
             );
         }
         if total == 0 {
-            return root.child(
-                div()
-                    .m_auto()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .text_color(rgb(muted))
-                    .child(if self.searching.is_some() {
-                        "正在查找…"
-                    } else if self.starred
-                        || self.filter != Kind::All
-                        || !self.search.read(cx).value().is_empty()
-                    {
-                        "没有匹配的记录"
-                    } else {
-                        "文本与 PNG 将明文保存在本机"
-                    })
-                    .when(m.recording && self.searching.is_none(), |s| {
-                        s.child(btn("保存当前剪贴板", SaveClipboard))
-                    }),
-            );
+            return root
+                .child(
+                    div()
+                        .m_auto()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .text_color(rgb(muted))
+                        .child(if self.searching.is_some() {
+                            "正在查找…"
+                        } else if self.starred
+                            || self.filter != Kind::All
+                            || !self.search.read(cx).value().is_empty()
+                        {
+                            "没有匹配的记录"
+                        } else {
+                            "文本与 PNG 将明文保存在本机"
+                        })
+                        .when(m.recording && self.searching.is_none(), |s| {
+                            s.child(btn("保存当前剪贴板", SaveClipboard))
+                        }),
+                )
+                .children(picker);
         }
         let shift = px(start as f32 * self.step - self.offset);
         let list = div()
@@ -2294,6 +2385,7 @@ impl Render for Panel {
                     }),
             ),
         )
+        .children(picker)
     }
 }
 

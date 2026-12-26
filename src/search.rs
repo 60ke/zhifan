@@ -25,7 +25,7 @@ pub struct Search {
 impl Search {
     // Keep normal text searches literal. Leading #tags are ANDed, with a
     // remaining phrase matched in either the body or the tags.
-    fn parts(&self) -> (Vec<&str>, &str) {
+    pub fn tag_prefix(&self) -> (Vec<&str>, &str) {
         let mut phrase = self.text.trim();
         let mut tags = Vec::new();
         while let Some(rest) = phrase.strip_prefix('#') {
@@ -36,6 +36,11 @@ impl Search {
             tags.push(&rest[..end]);
             phrase = rest[end..].trim_start();
         }
+        (tags, phrase)
+    }
+
+    fn parts(&self) -> (Vec<&str>, &str) {
+        let (tags, mut phrase) = self.tag_prefix();
         // Escape just the leading hash of a literal phrase, e.g. a color value.
         if phrase.starts_with(r"\#") {
             phrase = &phrase[1..];
@@ -90,7 +95,7 @@ impl Search {
     }
 }
 
-fn literal(text: &str) -> Result<Regex> {
+pub(crate) fn literal(text: &str) -> Result<Regex> {
     // Simple Unicode case folding, including Greek final sigma. User input
     // is always literal, even when it looks like a regular expression.
     Ok(RegexBuilder::new(&regex::escape(text))
