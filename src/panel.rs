@@ -124,7 +124,7 @@ pub struct Panel {
     starred: bool,
     filter: Kind,
     preview: Option<(i64, reader::Reader, bool)>,
-    span: f32,
+    span: f64,
     settings: bool,
     section: settings::Tab,
     navigation: settings::Navigation,
@@ -145,11 +145,13 @@ pub struct Panel {
     location_missing: bool,
     searching: Option<SearchTask>,
     selected: usize,
-    offset: f32,
+    // Retain subpixel motion past 2^24 logical pixels in long histories.
+    offset: f64,
+    following_wheel: bool,
     last_frame: Option<std::time::Instant>,
-    target: f32,
-    step: f32,
-    extent: f32,
+    target: f64,
+    step: f64,
+    extent: f64,
     #[cfg(target_os = "linux")]
     desktop: Option<crate::desktop::Desktop>,
     #[cfg(target_os = "linux")]
@@ -318,6 +320,7 @@ impl Panel {
             searching: None,
             selected: 0,
             offset: 0.,
+            following_wheel: false,
             last_frame: None,
             target: 0.,
             step: 1.,
@@ -816,9 +819,9 @@ impl Panel {
                         if let Some(id) = p.pending_location.take() {
                             if let Some(index) = ids.iter().position(|&v| v == id) {
                                 p.selected = index;
-                                let center = (index as f32 + 0.5) * p.step - p.span / 2.;
+                                let center = (index as f64 + 0.5) * p.step - p.span / 2.;
                                 p.target =
-                                    center.clamp(0., (ids.len() as f32 * p.step - p.span).max(0.));
+                                    center.clamp(0., (ids.len() as f64 * p.step - p.span).max(0.));
                                 p.offset = p.target;
                                 p.last_frame = None;
                             } else {
@@ -837,7 +840,7 @@ impl Panel {
                             }
                             p.selected =
                                 located.unwrap_or_else(|| old.min(ids.len().saturating_sub(1)));
-                            let shift = (p.selected as f32 - old as f32) * p.step;
+                            let shift = (p.selected as f64 - old as f64) * p.step;
                             p.offset = (p.offset + shift).max(0.);
                             p.target = (p.target + shift).max(0.);
                         }
@@ -1137,9 +1140,14 @@ impl Panel {
                 self.target = 0.;
             }
             Jump(index) => {
+                if self.following_wheel {
+                    self.target = self.offset;
+                    self.following_wheel = false;
+                    self.last_frame = None;
+                }
                 self.location_missing = false;
                 self.selected = index.min(self.ids.len().saturating_sub(1));
-                let left = self.selected as f32 * self.step;
+                let left = self.selected as f64 * self.step;
                 self.target = self
                     .target
                     .clamp((left + self.step - self.span).max(0.).min(left), left)
@@ -1663,8 +1671,7 @@ impl Render for Panel {
                 if e.keystroke.modifiers.alt
                     && let Ok(n @ 1..=9) = key.parse::<usize>()
                 {
-                    let index = (p.offset / p.step) as usize + n - 1;
-                    if (index as f32 * p.step) < p.offset + p.span
+                    if let Some(index) = p.shortcut_range().nth(n - 1)
                         && let Some(&id) = p.ids.get(index)
                     {
                         p.trigger(Copy(id), w, cx);
@@ -2095,6 +2102,7 @@ impl Render for Panel {
         } else {
             span
         };
+        let span = f64::from(span);
         let previous_step = self.step;
         let previous_span = self.span;
         self.span = span;
@@ -2104,14 +2112,14 @@ impl Render for Panel {
             (height - if compact { 94. } else { 60. }).max(115.)
         };
         self.step = if vertical {
-            card_h + 6.
+            f64::from(card_h + 6.)
         } else {
-            (card_h * 1.05).max(186.) + 10.
+            f64::from((card_h * 1.05).max(186.) + 10.)
         };
-        self.extent = (self.ids.len() as f32 * self.step - span).max(0.);
+        self.extent = (self.ids.len() as f64 * self.step - span).max(0.);
         if self.realign || self.step != previous_step || self.span != previous_span {
             self.realign = false;
-            let left = self.selected as f32 * self.step;
+            let left = self.selected as f64 * self.step;
             self.target = (self.target / previous_step * self.step)
                 .clamp((left + self.step - span).max(0.).min(left), left)
                 .min(self.extent);
@@ -2135,6 +2143,14 @@ impl Render for Panel {
         self.offset = self.offset.min(self.extent);
         let start = (self.offset / self.step) as usize;
         let total = self.ids.len();
+        let shortcuts = self.shortcut_range();
+        if self.following_wheel {
+            // Keep keyboard actions aligned with this frame, not a future wheel destination.
+            if !shortcuts.is_empty() {
+                self.selected = self.selected.clamp(shortcuts.start, shortcuts.end - 1);
+            }
+            self.following_wheel = self.offset != self.target;
+        }
         let n = (span / self.step).ceil() as usize + 1;
         let visible = &self.ids[start.min(total)..(start + n).min(total)];
         self.cards.retain(|id, _| visible.contains(id));
@@ -2353,7 +2369,7 @@ impl Render for Panel {
                 )
                 .children(picker);
         }
-        let shift = px(start as f32 * self.step - self.offset);
+        let shift = px((start as f64 * self.step - self.offset) as f32);
         let list = div()
             .flex_1()
             .min_h_0()
@@ -2362,20 +2378,19 @@ impl Render for Panel {
             .when(vertical, |s| s.flex_col())
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(42.));
-                let delta = f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y });
+                let delta = f64::from(f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y }));
+                if delta == 0. || !delta.is_finite() {
+                    return;
+                }
                 if p.location_missing {
                     p.message.clear();
                     p.location_missing = false;
                 }
                 p.target = scroll_target(p.offset, p.target, delta, p.extent, e.delta.precise());
-                let first = (p.target / p.step).floor() as usize;
-                let last = ((p.target + span) / p.step).ceil() as usize;
-                p.selected = p
-                    .selected
-                    .clamp(first, last.saturating_sub(1).max(first))
-                    .min(p.ids.len().saturating_sub(1));
+                p.following_wheel = true;
                 if e.delta.precise() {
-                    p.offset = p.target
+                    p.offset = p.target;
+                    p.last_frame = None;
                 }
                 cx.notify()
             }));
@@ -2439,15 +2454,18 @@ impl Render for Panel {
                                             || (!vertical && (filtered || self.step > 235.))),
                                     |s| s.child(btn("预览", Preview(id))),
                                 )
-                                .when(!vertical && i - start < 9, |s| {
-                                    s.child(
-                                        div()
-                                            .rounded_md()
-                                            .px_1()
-                                            .bg(rgba(0x78889822))
-                                            .child(format!("Alt {}", i - start + 1)),
-                                    )
-                                })
+                                .when(
+                                    !vertical && shortcuts.contains(&i) && i - shortcuts.start < 9,
+                                    |s| {
+                                        s.child(
+                                            div()
+                                                .rounded_md()
+                                                .px_1()
+                                                .bg(rgba(0x78889822))
+                                                .child(format!("Alt {}", i - shortcuts.start + 1)),
+                                        )
+                                    },
+                                )
                         };
                         let hit = HighlightStyle {
                             background_color: Some(rgba((accent << 8) | 0x40).into()),
@@ -2606,7 +2624,7 @@ impl Render for Panel {
                                     })
                             })
                             .when(!vertical, |s| {
-                                s.w(px(self.step - 10.))
+                                s.w(px((self.step - 10.) as f32))
                                     .mr(px(10.))
                                     .when(i == start, |s| s.ml(shift))
                                     .child(
@@ -2653,14 +2671,39 @@ impl Render for Panel {
 }
 
 // Decay by elapsed time so fast refresh rates do not shorten the wheel animation.
-fn ease(current: f32, target: f32, elapsed: Duration) -> f32 {
-    let dt = elapsed.as_secs_f32().min(0.05);
-    let next = current + (target - current) * (1. - (-dt / 0.043).exp());
-    // At the end of a long history, a subpixel step can round to zero.
-    if next == current { target } else { next }
+fn ease(current: f64, target: f64, elapsed: Duration) -> f64 {
+    let dt = elapsed.as_secs_f64().min(0.05);
+    current + (target - current) * (1. - (-dt / 0.043).exp())
 }
 
-fn scroll_target(offset: f32, target: f32, delta: f32, extent: f32, precise: bool) -> f32 {
+impl Panel {
+    fn shortcut_range(&self) -> std::ops::Range<usize> {
+        let gap = if self.history || self.side { 6. } else { 10. };
+        visible_centers(self.offset, self.span, self.step, gap, self.ids.len())
+    }
+}
+
+// A trailing margin isn't part of the card. Use the same center for
+// selection, Alt labels and Alt dispatch, including on the vertical list.
+fn visible_centers(
+    offset: f64,
+    span: f64,
+    step: f64,
+    gap: f64,
+    count: usize,
+) -> std::ops::Range<usize> {
+    let center = (step - gap) * 0.5;
+    let index = |edge: f64| (((edge - center) / step).ceil() as usize).min(count);
+    let first = index(offset);
+    let end = index(offset + span);
+    if first == end && count > 0 && span > 0. {
+        let nearest = (((offset + span * 0.5) / step) as usize).min(count - 1);
+        return nearest..nearest + 1;
+    }
+    first..end
+}
+
+fn scroll_target(offset: f64, target: f64, delta: f64, extent: f64, precise: bool) -> f64 {
     // A touchpad gesture takes over from the visible position, not a pending wheel jump.
     let base = if precise || (target - offset) * delta > 0. {
         offset
@@ -2672,7 +2715,7 @@ fn scroll_target(offset: f32, target: f32, delta: f32, extent: f32, precise: boo
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, ease, scroll_target};
+    use super::{Duration, ease, scroll_target, visible_centers};
     #[test]
     fn animation_duration_is_independent_of_refresh_rate() {
         for fps in [30, 60, 90, 120, 144, 240] {
@@ -2685,11 +2728,25 @@ mod tests {
         }
     }
     #[test]
-    fn animation_finishes_even_at_large_offsets() {
+    fn small_steps_and_duplicate_frames_do_not_snap_at_large_offsets() {
+        let start = 27_500_000.;
+        assert_eq!(ease(start, start + 100., Duration::ZERO), start);
+        let next = ease(start, start + 2., Duration::from_millis(8));
+        assert!(next > start && next < start + 0.5);
         assert_eq!(
-            ease(20_000_000., 20_000_002., Duration::from_millis(8)),
-            20_000_002.
+            scroll_target(start, start, -0.25, start + 10., true),
+            start + 0.25
         );
+    }
+    #[test]
+    fn skip_slivers_on_both_sides_and_ignore_gaps() {
+        assert_eq!(visible_centers(252., 1904., 275.65, 10., 100000), 1..8);
+        assert_eq!(visible_centers(0., 1904., 275.65, 10., 100000), 0..7);
+        assert_eq!(visible_centers(133., 275.65, 275.65, 10., 20), 1..2);
+        assert_eq!(visible_centers(54., 180., 60., 6., 20), 1..4);
+        assert_eq!(visible_centers(0., 180., 60., 6., 0), 0..0);
+        assert_eq!(visible_centers(0., 20., 60., 6., 1), 0..1);
+        assert_eq!(visible_centers(0., 2000., 60., 6., 2), 0..2);
     }
     #[test]
     fn gestures_reverse_and_take_over_without_jumping() {

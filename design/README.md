@@ -18,6 +18,8 @@
 
 [限时记录设置](runtime-timed-settings.png)和[侧栏显示结束时间](runtime-timed-panel.png)来自浮岛主题的 Linux X11 实测。
 
+[浮岛横向滚动](runtime-wheel.png)使用 10 万条示例记录。左边第一张卡片仅余窄边，选中框和 Alt+1 均落在第二张卡片上。
+
 ## 初选
 
 - [纸色](paper.png)

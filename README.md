@@ -157,6 +157,12 @@ cargo run --locked
 
 列表在后台检索排序后的记录编号，按需读取可见卡片。输入新查询时取消上一轮检索。搜索长文本时，卡片展示命中位置附近的片段，复制与编辑仍使用全文。列表使用最长边 512 像素的缩略图，离开可见区域后释放纹理。按 Space 预览原图，复制仍使用原始 PNG。
 
+### 滚动与快捷复制
+
+滚轮移动列表时，选中框跟随当前画面。选中卡片的中心滑出视口后，选中框会移到最近的可见卡片。滚动途中可以用方向键、Home 或 End 接管。收到触控板像素事件时，面板直接跟随位移。
+
+Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向卡片从左到右，侧栏和历史列表从上到下。[浮岛面板实测](design/runtime-wheel.png)中，第一张卡片在左侧只露出一条窄边。Alt+1 对应第二张卡片，Enter 复制当前选中项。
+
 ### 文本预览
 
 在快捷面板或历史窗口中选中搜索结果，按 Space 打开[文本预览](design/runtime-reader.png)。知返会滚动到正文第一处命中并选中原文。按 F3 到下一处，Shift+F3 到上一处，首尾循环。只有标签命中时，从正文开头显示，不显示命中计数。
@@ -273,6 +279,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 ```sh
 # 在隔离的 1920×1080、24 位色深 Xvfb 中
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
