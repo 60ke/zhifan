@@ -51,13 +51,14 @@ pub fn start(recording: Session, cx: &mut Context<Model>) -> Result<Watch> {
         .spawn(move || {
             let mut state = State {
                 recording,
+                stop: Some(stop),
                 active: enabled,
                 tx,
                 ready: false,
                 finished: false,
                 types: HashMap::new(),
             };
-            if let Err(e) = state.run(stop) {
+            if let Err(e) = state.run() {
                 eprintln!("Wayland clipboard: {e}");
             }
         })?;
@@ -91,6 +92,8 @@ pub fn start(recording: Session, cx: &mut Context<Model>) -> Result<Watch> {
 }
 
 struct State {
+    // One-shot paste verification has no recording session to cancel.
+    stop: Option<UnixStream>,
     recording: Session,
     active: Arc<AtomicBool>,
     tx: async_channel::Sender<Option<Content>>,
@@ -114,7 +117,7 @@ impl State {
         request(mime.to_string(), &writer);
         drop(writer);
         if conn.flush().is_ok()
-            && let Ok(content) = receive(reader, mime)
+            && let Ok(content) = receive(reader, mime, self.stop.as_ref())
             && !self.recording.expired()
             && self.active.load(Ordering::Acquire)
         {
@@ -134,7 +137,7 @@ impl State {
         }
         Ok((conn, queue))
     }
-    fn run(&mut self, stop: UnixStream) -> Result<()> {
+    fn run(&mut self) -> Result<()> {
         let (conn, mut queue) = Self::connect()?;
         // Initial offers describe the pre-existing clipboard. Do not request their bytes.
         queue.roundtrip(self)?;
@@ -149,7 +152,10 @@ impl State {
                 continue;
             };
             let mut fds = [
-                PollFd::new(&stop, PollFlags::IN),
+                PollFd::new(
+                    self.stop.as_ref().expect("recording stop socket"),
+                    PollFlags::IN,
+                ),
                 PollFd::from_borrowed_fd(guard.connection_fd(), PollFlags::IN),
             ];
             poll(&mut fds, None)?;
@@ -167,6 +173,7 @@ pub fn verify(expected: &Content) -> Result<()> {
     let (_conn, mut queue) = State::connect()?;
     let (tx, rx) = async_channel::unbounded();
     let mut state = State {
+        stop: None,
         recording: Session::Continuous,
         tx,
         ready: true,
@@ -203,14 +210,26 @@ fn choose(types: &[String]) -> Option<&'static str> {
     .find(|mime| types.iter().any(|v| v == mime))
 }
 
-fn receive(mut stream: UnixStream, mime: &str) -> Result<Content> {
+fn receive(mut stream: UnixStream, mime: &str, stop: Option<&UnixStream>) -> Result<Content> {
     let image = mime == "image/png";
     let limit = if image { 8 * 1024 * 1024 } else { 262144 };
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut bytes = Vec::new();
     let mut buf = [0u8; 16384];
+    stream.set_nonblocking(true)?;
     loop {
-        stream.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "剪贴板读取超时");
+        // Poll before every chunk. Pause wins even when both sockets are ready.
+        let data = PollFd::new(&stream, PollFlags::IN);
+        let timeout = Some(&remaining.try_into()?);
+        if let Some(stop) = stop {
+            let mut fds = [data, PollFd::new(stop, PollFlags::IN)];
+            ensure!(poll(&mut fds, timeout)? > 0, "剪贴板读取超时");
+            ensure!(fds[1].revents().is_empty(), "采集已取消");
+        } else {
+            ensure!(poll(&mut [data], timeout)? > 0, "剪贴板读取超时");
+        }
         let n = stream.read(&mut buf)?;
         if n == 0 {
             break;
@@ -360,10 +379,62 @@ fn send_activation(w: &gpui::Window, token: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn pause_interrupts_stalled_transfer() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        let (cancel, stop) = UnixStream::pair().unwrap();
+        writer.write_all(b"partial").unwrap();
+        let worker = std::thread::spawn(move || {
+            receive(reader, "text/plain", Some(&stop))
+                .err()
+                .unwrap()
+                .to_string()
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        drop(cancel);
+        assert_eq!(worker.join().unwrap(), "采集已取消");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(writer);
+    }
+
+    #[test]
+    fn cancellation_takes_priority_over_buffered_data() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        let (cancel, stop) = UnixStream::pair().unwrap();
+        writer.write_all(b"old session").unwrap();
+        drop(writer);
+        drop(cancel);
+        assert_eq!(
+            receive(reader, "text/plain", Some(&stop))
+                .err()
+                .unwrap()
+                .to_string(),
+            "采集已取消"
+        );
+    }
+
+    #[test]
+    fn completed_transfers_work_with_and_without_recording() {
+        let (_cancel, stop) = UnixStream::pair().unwrap();
+        for signal in [Some(&stop), None] {
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            let expected = "知返".repeat(4096);
+            writer.write_all(expected.as_bytes()).unwrap();
+            drop(writer);
+            assert!(
+                matches!(receive(reader, "text/plain", signal), Ok(Content::Text(s)) if s == expected)
+            );
+        }
+    }
+
     #[test]
     fn paused_transfer_is_never_requested() {
         let (tx, _rx) = async_channel::bounded(1);
         let mut state = State {
+            stop: None,
             recording: Session::Continuous,
             tx,
             active: Arc::new(AtomicBool::new(true)),
