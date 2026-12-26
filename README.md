@@ -336,6 +336,10 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 
 Debian 开发包版本采用 `0.1.0~dev.<构建时间>+git<提交前12位>`。源码压缩包、工作区有改动或无法确认提交时，后缀为 `+local`。构建时间默认取 Unix 秒，可用 `SOURCE_DATE_EPOCH` 固定。不同秒构建的开发包按时间排序，高于旧的 `0.1.0~dev`，低于同版本的正式包。安装前用 `dpkg-deb -f 包文件.deb Version` 检查，安装后用 `zhifan --build-info` 核对。普通 Cargo 构建只显示应用版本。升级后请退出托盘中仍在运行的旧程序并重新打开知返。
 
+**升级与卸载**　建议先退出知返并备份历史。Debian 卸载或清除软件包后，用户目录中的数据库仍会保留，重新安装后可以继续使用。清除软件包不会删除个人剪贴板记录。
+
+在 Debian 上可用普通用户执行 `python3 tests/deb-upgrade.py 旧版.deb 新版.deb`，仅使用可信的本地知返包。测试在临时目录内运行 dpkg，使用当前系统的依赖版本和运行库，验证安装、升级、清除、重装、桌面入口、导出校验以及历史和设置是否保留。默认用旧版的 `--import` 导入合成数据。测试不支持导入命令的最早开发包时，在两个路径前加 `--legacy-schema`，按最早版本的数据库结构写入测试数据。此测试不覆盖全新系统的依赖下载和图形桌面集成。
+
 三个平台的打包脚本会解包并核对程序版本，成功后在包旁生成 `.sha256` 文件。在输出目录运行 `sha256sum -c 包文件.deb.sha256` 或 macOS 的 `shasum -a 256 -c 包文件.zip.sha256`。Windows 用 `Get-FileHash -Algorithm SHA256 包文件.zip` 对照清单。
 
 ### 快捷操作
