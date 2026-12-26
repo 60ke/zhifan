@@ -22,8 +22,13 @@ enum Command {
     Remove(i64),
     Share(i64, bool),
     Mcp(bool),
+    Cleanup(&'static str),
+    ConfirmCleanup,
+    CancelCleanup,
     Set(&'static str, &'static str),
     Jump(usize),
+    Preview(i64),
+    Filter(&'static str),
 }
 
 pub struct Panel {
@@ -31,12 +36,16 @@ pub struct Panel {
     history: bool,
     side: bool,
     starred: bool,
+    filter: &'static str,
+    preview: Option<(i64, String, Option<Arc<Image>>)>,
+    span: f32,
     settings: bool,
     search: Entity<InputState>,
     body: Entity<InputState>,
     tags: Entity<InputState>,
     editing: Option<i64>,
     confirm_delete: bool,
+    pending: Option<&'static str>,
     images: std::collections::HashMap<i64, Arc<Image>>,
     rows: Vec<Clip>,
     selected: usize,
@@ -44,6 +53,8 @@ pub struct Panel {
     target: f32,
     step: f32,
     extent: f32,
+    #[cfg(target_os = "linux")]
+    desktop: Option<crate::desktop::Desktop>,
     focus: FocusHandle,
     message: String,
 }
@@ -60,7 +71,7 @@ impl Panel {
         search.update(cx, |s, cx| s.set_value(query, w, cx));
         let body = cx.new(|cx| InputState::new(w, cx).multi_line(true).rows(4));
         let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
-        cx.subscribe_in(&search, w, |p, _, event, _, cx| match event {
+        cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
             InputEvent::Change => {
                 p.selected = 0;
                 p.target = 0.;
@@ -69,7 +80,7 @@ impl Panel {
             }
             InputEvent::PressEnter { .. } => {
                 if let Some(row) = p.rows.first() {
-                    p.act(Command::Copy(row.id), cx)
+                    p.trigger(Command::Copy(row.id), w, cx)
                 }
             }
             _ => (),
@@ -78,17 +89,36 @@ impl Panel {
         cx.observe(&model, |p, _, cx| p.refresh(cx)).detach();
         let focus = cx.focus_handle();
         focus.focus(w);
+        #[cfg(target_os = "linux")]
+        cx.observe_window_activation(w, |p, w, _| {
+            if !w.is_window_active()
+                && let Some(d) = &mut p.desktop
+            {
+                d.cancel();
+            }
+        })
+        .detach();
         let mut p = Self {
+            #[cfg(target_os = "linux")]
+            desktop: if history {
+                None
+            } else {
+                crate::desktop::Desktop::install(w, cx)
+            },
             model,
             history,
             side,
             starred: false,
+            filter: "所有类型",
+            preview: None,
+            span: 0.,
             settings: false,
             search,
             body,
             tags,
             editing: None,
             confirm_delete: false,
+            pending: None,
             images: Default::default(),
             rows: vec![],
             selected: 0,
@@ -102,6 +132,51 @@ impl Panel {
         p.refresh(cx);
         p
     }
+    #[cfg(target_os = "linux")]
+    pub fn summon(&mut self, target: u32, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.desktop {
+            let dock = dock::Dock::load(&self.model.read(cx).db);
+            if d.reposition(&dock, w.scale_factor()).is_ok() {
+                self.side = dock.side();
+            }
+            if d.summon(target, w).is_err() {
+                return;
+            }
+            if d.armed() && self.editing.is_none() && !self.settings {
+                self.focus.focus(w);
+                self.message =
+                    if self.model.read(cx).db.setting("paste").as_deref() == Some("on") {
+                        "回车粘贴"
+                    } else {
+                        "回车复制"
+                    }
+                    .into();
+            }
+            cx.notify()
+        }
+    }
+    fn dismiss(&mut self, w: &mut Window, copy: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(d) = &mut self.desktop
+            && d.armed()
+        {
+            let paste = copy && self.model.read(cx).db.setting("paste").as_deref() == Some("on");
+            if let Err(err) = d.dismiss(paste) {
+                self.message = if copy {
+                    format!("已复制，请手动粘贴 · {err}")
+                } else {
+                    err.to_string()
+                };
+                cx.notify();
+                return;
+            }
+            w.minimize_window();
+            return;
+        }
+        if !copy {
+            w.minimize_window()
+        }
+    }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let old = self.rows.get(self.selected).map(|r| r.id);
         match self
@@ -110,7 +185,19 @@ impl Panel {
             .db
             .list(&self.search.read(cx).value(), self.starred)
         {
-            Ok(rows) => {
+            Ok(mut rows) => {
+                rows.retain(|r| match self.filter {
+                    "图片" => r.image,
+                    "文本" => !r.image,
+                    "有标签" => !r.tags.is_empty(),
+                    "已共享" => r.shared,
+                    _ => true,
+                });
+                if let Some((id, _, _)) = &self.preview
+                    && !rows.iter().any(|r| r.id == *id)
+                {
+                    self.preview = None;
+                }
                 self.rows = rows;
                 if self.selected > 0 {
                     self.selected = self
@@ -124,12 +211,17 @@ impl Panel {
         }
         cx.notify();
     }
-    fn act(&mut self, a: Command, cx: &mut Context<Self>) {
+    fn act(&mut self, a: Command, cx: &mut Context<Self>) -> bool {
         self.message.clear();
-        if let Err(e) = self.execute(a, cx) {
-            self.message = e.to_string()
+        let result = self.execute(a, cx);
+        cx.notify();
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                self.message = e.to_string();
+                false
+            }
         }
-        cx.notify()
     }
     fn execute(&mut self, a: Command, cx: &mut Context<Self>) -> anyhow::Result<()> {
         use Command::*;
@@ -176,6 +268,23 @@ impl Panel {
                 self.editing = None;
                 self.message = "已保存".into()
             }
+            Cleanup(value) => {
+                self.pending = Some(value);
+                return Ok(());
+            }
+            CancelCleanup => {
+                self.pending = None;
+                return Ok(());
+            }
+            ConfirmCleanup => {
+                if let Some(value) = self.pending.take() {
+                    self.message = if value == "revoke" {
+                        format!("已撤销 {} 条共享", db.revoke_all()?)
+                    } else {
+                        format!("已清理 {} 条", db.cleanup(Some(value))?)
+                    }
+                }
+            }
             Mcp(on) => db.set("mcp", if on { "on" } else { "off" })?,
             Set(key, value) => {
                 db.set(key, value)?;
@@ -192,7 +301,26 @@ impl Panel {
                 return Ok(());
             }
             Settings => self.settings = true,
+            Filter(filter) => {
+                self.filter = filter;
+                self.selected = 0;
+                self.offset = 0.;
+                self.target = 0.;
+                self.refresh(cx);
+                return Ok(());
+            }
+            Preview(id) => {
+                let image = if self.rows.iter().any(|r| r.id == id && r.image) {
+                    Some(Arc::new(Image::from_bytes(ImageFormat::Png, db.png(id)?)))
+                } else {
+                    None
+                };
+                self.preview = Some((id, db.body(id)?, image));
+                return Ok(());
+            }
             Back => {
+                self.preview = None;
+                self.pending = None;
                 self.settings = false;
                 self.editing = None
             }
@@ -204,7 +332,11 @@ impl Panel {
             }
             Jump(index) => {
                 self.selected = index.min(self.rows.len().saturating_sub(1));
-                self.target = (self.selected as f32 * self.step).min(self.extent);
+                let left = self.selected as f32 * self.step;
+                self.target = self
+                    .target
+                    .clamp((left + self.step - self.span).max(0.).min(left), left)
+                    .min(self.extent);
                 return Ok(());
             }
             Edit(..) | Close => unreachable!(),
@@ -225,6 +357,7 @@ impl Panel {
             self.body.update(cx, |s, cx| s.set_value(text, w, cx));
             self.tags
                 .update(cx, |s, cx| s.set_value(row.tags.clone(), w, cx));
+            self.preview = None;
             self.confirm_delete = false;
             self.editing = Some(id);
             self.message.clear();
@@ -234,7 +367,27 @@ impl Panel {
             w.remove_window()
         } else {
             self.focus.focus(w);
-            self.act(a, cx)
+            if !self.act(a, cx) {
+                return;
+            }
+            if matches!(a, Command::Copy(_)) {
+                self.preview = None;
+                self.dismiss(w, true, cx)
+            }
+            #[cfg(target_os = "linux")]
+            if matches!(a, Command::Set("edge" | "ratio", _))
+                && let Some(d) = &self.desktop
+            {
+                let dock = dock::Dock::load(&self.model.read(cx).db);
+                if d.reposition(&dock, w.scale_factor()).is_ok() {
+                    self.side = dock.side();
+                    self.offset = 0.;
+                    self.target = 0.;
+                    self.selected = 0;
+                } else {
+                    self.message = "重启后应用停靠设置".into();
+                }
+            }
         }
     }
 }
@@ -243,11 +396,39 @@ use Command::*;
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let (bg, card, ink, muted, accent) = [
+        let theme = m.theme();
+        let (back, surface, edge, glow) = [
+            (
+                (0xddeefaf4, 0xfafcfff7),
+                (0xffffffff, 0xfdfdffff),
+                0xcddbe8ff,
+                0x218cff35,
+            ),
+            (
+                (0x24295ddf, 0x4c307ade),
+                (0x718fd844, 0x111938a0),
+                0xdedbff55,
+                0xbc76ffaf,
+            ),
+            (
+                (0x10181df9, 0x060a0dfb),
+                (0x1c2428ff, 0x101517ff),
+                0x8394a23b,
+                0x38edab42,
+            ),
+        ][theme];
+        let gradient = |(a, b)| {
+            linear_gradient(
+                145.,
+                linear_color_stop(rgba(a), 0.),
+                linear_color_stop(rgba(b), 1.),
+            )
+        };
+        let (_, card, ink, muted, accent) = [
             (0xeaf3fd, 0xffffff, 0x18263a, 0x526783, 0x116cdd),
-            (0x241e51, 0x383164, 0xffffff, 0xc9c6f0, 0xe3aeff),
+            (0x241e51, 0x53478a, 0xffffff, 0xc9c6f0, 0xe3aeff),
             (0x0c1014, 0x191f24, 0xf4f8fc, 0xacc0ce, 0x4bf7be),
-        ][m.theme()];
+        ][theme];
         let btn = |label: &str, a: Command| {
             div()
                 .flex_none()
@@ -270,7 +451,10 @@ impl Render for Panel {
         let line = || div().flex().items_center().gap_1();
         let root = div()
             .size_full()
-            .bg(rgb(bg))
+            .bg(gradient(back))
+            .border_1()
+            .border_color(rgba(edge))
+            .rounded_xl()
             .text_color(rgb(ink))
             .text_size(px(14.))
             .p_2()
@@ -281,22 +465,53 @@ impl Render for Panel {
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
                 if key == "escape" {
-                    if p.settings || p.editing.is_some() {
+                    if p.settings || p.editing.is_some() || p.preview.is_some() {
                         p.trigger(Back, w, cx)
                     } else if !p.focus.is_focused(w) {
                         p.focus.focus(w)
                     } else {
-                        w.minimize_window()
+                        p.dismiss(w, false, cx)
                     }
                     return;
                 }
                 if !p.focus.is_focused(w) || p.settings || p.editing.is_some() {
                     return;
                 }
+                if let Some((id, _, _)) = &p.preview {
+                    let action = match key {
+                        "space" => Back,
+                        "enter" => Copy(*id),
+                        "e" => Edit(*id, false),
+                        _ => return,
+                    };
+                    p.trigger(action, w, cx);
+                    return;
+                }
+                if key == "/"
+                    || (key == "f"
+                        && (e.keystroke.modifiers.control || e.keystroke.modifiers.platform))
+                {
+                    p.search.update(cx, |s, cx| s.focus(w, cx));
+                    w.prevent_default();
+                    return;
+                }
+                if e.keystroke.modifiers.alt
+                    && let Ok(n @ 1..=9) = key.parse::<usize>()
+                {
+                    let index = (p.offset / p.step) as usize + n - 1;
+                    if (index as f32 * p.step) < p.offset + p.span
+                        && let Some(row) = p.rows.get(index)
+                    {
+                        p.trigger(Copy(row.id), w, cx);
+                    }
+                    return;
+                }
                 if let Some(r) = p.rows.get(p.selected) {
                     let action = match key {
                         "left" | "up" => Jump(p.selected.saturating_sub(1)),
                         "right" | "down" => Jump(p.selected + 1),
+                        "space" => Preview(r.id),
+                        "end" => Jump(p.rows.len() - 1),
                         "home" => Jump(0),
                         "enter" => Copy(r.id),
                         "e" => Edit(r.id, false),
@@ -314,6 +529,30 @@ impl Render for Panel {
         let root = root.when(!msg.is_empty() && self.editing.is_some(), |s| {
             s.child(msg.clone())
         });
+        if let Some((id, body, image)) = &self.preview {
+            let bar = line()
+                .child(btn("‹ 返回", Back))
+                .child(btn("编辑", Edit(*id, false)))
+                .child(btn("复制", Copy(*id)))
+                .child(msg.clone());
+            let content = div()
+                .flex_1()
+                .min_h_0()
+                .bg(gradient(surface))
+                .rounded_lg()
+                .p_2();
+            return root.child(bar).child(if let Some(image) = image {
+                content
+                    .child(img(image.clone()).size_full())
+                    .into_any_element()
+            } else {
+                content
+                    .id("full-text")
+                    .overflow_y_scroll()
+                    .child(body.clone())
+                    .into_any_element()
+            });
+        }
         if self.settings {
             let mcp = m.db.setting("mcp").as_deref() == Some("on");
             let mut page = div()
@@ -327,24 +566,94 @@ impl Render for Panel {
                         .child("知返设置")
                         .child(msg.clone()),
                 );
+            if let Some(action) = self.pending {
+                let prompt = match action {
+                    "clear" => "将永久删除所有未收藏记录，包括图片和已共享的文本。".into(),
+                    "revoke" => "撤销全部 MCP 共享？客户端已保存的内容无法收回。".into(),
+                    days => format!("立即永久删除超过 {days} 天的未收藏记录，并按此期限自动清理。"),
+                };
+                return root.child(
+                    page.child(prompt).child(
+                        line()
+                            .child(btn("取消", CancelCleanup))
+                            .child(btn("确认执行", ConfirmCleanup).text_color(rgb(0xe04248))),
+                    ),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            if !self.history {
+                let enabled = m.db.setting("paste").as_deref() == Some("on");
+                page = page.child(if self.desktop.is_some() {
+                    line().child("Ctrl+Alt+V 唤醒").child(btn(
+                        if enabled {
+                            "关闭直接粘贴"
+                        } else {
+                            "启用直接粘贴"
+                        },
+                        Set("paste", if enabled { "off" } else { "on" }),
+                    ))
+                } else {
+                    line().child("快捷键不可用 · 手动复制")
+                });
+            }
             for (title, key, items) in [
                 ("主题", "theme", &["雾白", "浮岛", "夜航"][..]),
-                ("停靠 · 重开生效", "edge", &["底部", "顶部", "左侧", "右侧"]),
+                ("停靠位置", "edge", &["底部", "顶部", "左侧", "右侧"]),
                 ("面板占比", "ratio", &["0.29", "0.22", "0.35"]),
             ] {
                 let current = m.db.setting(key).unwrap_or_else(|| items[0].into());
                 page = page.child(line().flex_wrap().child(title).children(items.iter().map(
                     |&v| {
-                        btn(v, Set(key, v))
-                            .when(current == v, |s| s.bg(rgb(card)).text_color(rgb(accent)))
+                        btn(
+                            match v {
+                                "0.29" => "29%",
+                                "0.22" => "22%",
+                                "0.35" => "35%",
+                                _ => v,
+                            },
+                            Set(key, v),
+                        )
+                        .when(current == v, |s| s.bg(rgb(card)).text_color(rgb(accent)))
                     },
                 )));
             }
+            let retention =
+                m.db.setting("retention")
+                    .unwrap_or_else(|| "forever".into());
+            page = page.child(
+                line()
+                    .flex_wrap()
+                    .child("未收藏记录")
+                    .children(
+                        [
+                            ("forever", "永久"),
+                            ("7", "7 天"),
+                            ("30", "30 天"),
+                            ("90", "90 天"),
+                        ]
+                        .into_iter()
+                        .map(|(value, name)| {
+                            btn(
+                                name,
+                                if value == "forever" {
+                                    Set("retention", value)
+                                } else {
+                                    Cleanup(value)
+                                },
+                            )
+                            .when(retention == value, |s| {
+                                s.bg(rgb(card)).text_color(rgb(accent))
+                            })
+                        }),
+                    )
+                    .child(btn("清空未收藏", Cleanup("clear"))),
+            );
             return root.child(
                 page.child(
                     line()
                         .flex_wrap()
                         .child(btn(if mcp { "关闭 MCP" } else { "启用 MCP" }, Mcp(!mcp)))
+                        .child(btn("撤销全部共享",Cleanup("revoke")))
                         .child("本机 stdio · 只读手动共享的文本，所有本机客户端可查。"),
                 )
                 .child("开启记录后，本次运行中新复制的文本与 PNG 将明文保存到本地，包括可能的敏感信息。"),
@@ -383,20 +692,23 @@ impl Render for Panel {
         let size = w.viewport_size();
         let height = f32::from(size.height);
         let width = f32::from(size.width);
+        let compact = self.side || width < 880.;
         let span = if vertical {
-            height - if self.side { 92. } else { 56. }
+            height - if compact { 92. } else { 56. }
         } else {
             width - 16.
         };
+        let span = (span - if self.history { 36. } else { 0. }).max(1.);
+        self.span = span;
         let card_h = if vertical {
             if self.history { 90. } else { 80. }
         } else {
-            (height - 60.).max(135.)
+            (height - if compact { 94. } else { 60. }).max(115.)
         };
         self.step = if vertical {
             card_h + 6.
         } else {
-            card_h * 1.05 + 10.
+            (card_h * 1.05).max(186.) + 10.
         };
         self.extent = (self.rows.len() as f32 * self.step - span).max(0.);
         self.target = self.target.clamp(0., self.extent);
@@ -443,11 +755,20 @@ impl Render for Panel {
                     )
             }))
             .child(position);
-        let compact = self.side || width < 880.;
         let search = line()
             .flex_1()
             .when(!compact, |s| s.max_w(px(410.)))
-            .child(Input::new(&self.search).small());
+            .bg(rgba(if theme == 0 { 0xffffffbe } else { 0xffffff16 }))
+            .rounded_full()
+            .border_1()
+            .border_color(rgba(edge))
+            .px_3()
+            .child(
+                Input::new(&self.search)
+                    .appearance(false)
+                    .cleanable(true)
+                    .small(),
+            );
         let tabs = || {
             line()
                 .child(
@@ -484,6 +805,19 @@ impl Render for Panel {
         let mut root = root.child(top);
         if compact {
             root = root.child(line().child(tabs()).child(msg.clone()))
+        }
+        if self.history {
+            root = root.child(
+                line().children(
+                    ["所有类型", "文本", "图片", "有标签", "已共享"]
+                        .into_iter()
+                        .map(|name| {
+                            btn(name, Filter(name)).when(name == self.filter, |s| {
+                                s.bg(rgb(card)).text_color(rgb(accent))
+                            })
+                        }),
+                ),
+            );
         }
         if total == 0 {
             return root.child(div().m_auto().text_color(rgb(muted)).child(
@@ -558,8 +892,19 @@ impl Render for Panel {
                             line()
                                 .text_size(px(12.))
                                 .text_color(rgb(muted))
-                                .child(kind)
                                 .child(r.time.clone())
+                                .when(self.history || (!vertical && self.step > 235.), |s| {
+                                    s.child(btn("预览", Preview(id)))
+                                })
+                                .when(!vertical && i - start < 9, |s| {
+                                    s.child(
+                                        div()
+                                            .rounded_md()
+                                            .px_1()
+                                            .bg(rgba(0x78889822))
+                                            .child(format!("Alt {}", i - start + 1)),
+                                    )
+                                })
                         };
                         let tags = || {
                             div()
@@ -575,7 +920,7 @@ impl Render for Panel {
                         };
                         let preview = || {
                             let base = div().min_h_0().overflow_hidden().flex_1();
-                            if let Some(image) = self.images.get(&id) {
+                            if !vertical && let Some(image) = self.images.get(&id) {
                                 return base
                                     .flex()
                                     .items_center()
@@ -589,7 +934,12 @@ impl Render for Panel {
                                 .and_then(|v| u32::from_str_radix(v, 16).ok());
                             base.when(!vertical, |s| s.pt_2().text_size(px(16.)))
                                 .when_some(color, |s, c| {
-                                    s.child(div().size(px(42.)).rounded_md().bg(rgb(c)))
+                                    s.flex().items_center().gap_2().child(
+                                        div()
+                                            .size(px(if vertical { 18. } else { 34. }))
+                                            .rounded_md()
+                                            .bg(rgb(c)),
+                                    )
                                 })
                                 .when(kind == "链接", |s| s.text_color(rgb(accent)))
                                 .when(kind == "代码", |s| {
@@ -603,30 +953,65 @@ impl Render for Panel {
                             .flex_col()
                             .justify_between()
                             .h(px(card_h))
+                            .overflow_hidden()
                             .p_2()
-                            .bg(rgb(card))
-                            .rounded_lg()
+                            .bg(gradient(surface))
+                            .rounded_xl()
                             .border_1()
-                            .border_color(rgb(if selected { accent } else { bg }))
+                            .border_color(rgba(edge))
+                            .when(selected, |s| {
+                                s.border_2()
+                                    .border_color(rgb(accent))
+                                    .shadow(vec![BoxShadow {
+                                        color: rgba(glow).into(),
+                                        offset: point(px(0.), px(1.)),
+                                        blur_radius: px(9.),
+                                        spread_radius: px(0.),
+                                    }])
+                            })
                             .hover(|s| s.border_color(rgb(accent)))
                             .cursor_pointer()
                             .when(vertical, |s| {
-                                s.mb(px(6.))
+                                s.flex_row()
+                                    .gap_2()
+                                    .mb(px(6.))
                                     .when(i == start, |s| s.mt(shift))
-                                    .child(preview().truncate())
+                                    .when_some(self.images.get(&id), |s, image| {
+                                        s.child(
+                                            img(image.clone()).size(px(card_h - 22.)).rounded_md(),
+                                        )
+                                    })
                                     .child(
-                                        line()
-                                            .justify_between()
-                                            .child(info())
-                                            .child(tags())
-                                            .child(tools()),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(preview().truncate())
+                                            .child(
+                                                line()
+                                                    .justify_between()
+                                                    .child(info())
+                                                    .child(tags())
+                                                    .child(tools()),
+                                            ),
                                     )
                             })
                             .when(!vertical, |s| {
                                 s.w(px(self.step - 10.))
                                     .mr(px(10.))
                                     .when(i == start, |s| s.ml(shift))
-                                    .child(line().justify_between().child(kind).child(tools()))
+                                    .child(
+                                        line()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(muted))
+                                                    .text_size(px(12.))
+                                                    .child(kind),
+                                            )
+                                            .child(tools()),
+                                    )
                                     .child(preview())
                                     .child(tags())
                                     .child(info())

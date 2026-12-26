@@ -142,6 +142,56 @@ impl History {
             .execute("UPDATE clips SET shared=? WHERE id=?", params![enabled, id])?;
         Ok(())
     }
+    pub fn revoke_all(&self) -> Result<usize> {
+        Ok(self
+            .0
+            .execute("UPDATE clips SET shared=0 WHERE shared=1", [])?)
+    }
+
+    // Retention is opt-in and never deletes favorites. Keep image data and metadata atomic.
+    pub fn expire(&self) -> Result<usize> {
+        match self.setting("retention").as_deref() {
+            Some("7" | "30" | "90") => self.cleanup(None),
+            _ => Ok(0),
+        }
+    }
+    pub fn cleanup(&self, policy: Option<&str>) -> Result<usize> {
+        let tx = self.0.unchecked_transaction()?;
+        if let Some(days) = policy
+            && days != "clear"
+        {
+            ensure!(
+                matches!(days, "forever" | "7" | "30" | "90"),
+                "无效保留期限"
+            );
+            self.set("retention", days)?;
+        }
+        let seconds = if policy == Some("clear") {
+            -1
+        } else {
+            match self.setting("retention").as_deref() {
+                Some("7") => 7 * 86400,
+                Some("30") => 30 * 86400,
+                Some("90") => 90 * 86400,
+                _ => {
+                    tx.commit()?;
+                    return Ok(0);
+                }
+            }
+        };
+        let count = tx.execute(
+            "DELETE FROM clips WHERE favorite=0 AND (?1<0 OR created<unixepoch()-?1)",
+            [seconds],
+        )?;
+        if count > 0 {
+            tx.execute(
+                "DELETE FROM images WHERE NOT EXISTS(SELECT 1 FROM clips WHERE clips.id=images.id)",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
     pub fn delete(&self, id: i64) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute("DELETE FROM images WHERE id=?", [id])?;
@@ -162,6 +212,8 @@ impl History {
         let mut stmt=self.0.prepare("SELECT id,CASE WHEN ?2 THEN body ELSE substr(body,1,300) END,tags,favorite,shared,strftime('%m-%d %H:%M',created,'unixepoch','localtime'), EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
         FROM clips WHERE (NOT ?1 OR favorite)
         AND (NOT ?2 OR (shared AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id) AND (SELECT value FROM settings WHERE key='mcp')='on'))
+        AND (NOT ?2 OR favorite OR created >= unixepoch() - 86400 * COALESCE(
+            (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
         AND CASE WHEN ?3 THEN instr(' '||lower(tags)||' ',' '||lower(?4)||' ')
         ELSE instr(lower(body),lower(?4)) OR instr(lower(tags),lower(?4)) END
         ORDER BY id DESC LIMIT ?5")?;
@@ -242,6 +294,29 @@ mod tests {
         h.save(Some(id), "changed", "").unwrap();
         h.set("mcp", "on").unwrap();
         assert_eq!(exposed(), 0);
+    }
+    #[test]
+    fn cleanup_preserves_favorites_and_respects_age() {
+        let h = store();
+        let png = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
+        let old = h.save_png(png, "图片", "").unwrap();
+        let star = h.save(None, "keep", "").unwrap();
+        h.favorite(star).unwrap();
+        h.0.execute("UPDATE clips SET created=unixepoch()-864000", [])
+            .unwrap();
+        let current = h.save(None, "new", "").unwrap();
+        assert_eq!(h.expire().unwrap(), 0);
+        assert!(h.cleanup(Some("0")).is_err());
+        assert_eq!(h.cleanup(Some("30")).unwrap(), 0);
+        assert_eq!(h.cleanup(Some("7")).unwrap(), 1);
+        assert!(h.png(old).is_err());
+        assert_eq!(h.body(current).unwrap(), "new");
+        assert_eq!(h.cleanup(Some("clear")).unwrap(), 1);
+        assert_eq!(h.body(star).unwrap(), "keep");
+        assert_eq!(h.setting("retention").unwrap(), "7");
+        h.share(star, true).unwrap();
+        assert_eq!(h.revoke_all().unwrap(), 1);
+        assert!(!h.list("", false).unwrap()[0].shared);
     }
     #[test]
     fn invalid_edit_is_atomic() {

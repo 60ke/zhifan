@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod desktop;
+mod dock;
 mod mcp;
 mod output;
 mod panel;
@@ -77,13 +80,8 @@ impl Model {
 
 fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> anyhow::Result<()> {
     let db = &model.read(cx).db;
-    let edge = db.setting("edge").unwrap_or_default();
-    let side = !history && matches!(edge.as_str(), "左侧" | "右侧");
-    let ratio = db
-        .setting("ratio")
-        .and_then(|v| v.parse::<f32>().ok())
-        .unwrap_or(0.29)
-        .clamp(0.22, 0.38);
+    let dock = dock::Dock::load(db);
+    let side = !history && dock.side();
     let display = cx
         .primary_display()
         .map(|d| d.bounds())
@@ -91,26 +89,9 @@ fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> any
     let (width, height) = (display.size.width, display.size.height);
     let bounds = if history {
         Bounds::centered(None, size((width * 0.85).min(px(1200.)), height * 0.8), cx)
-    } else if side {
-        let w = (width * ratio).max(px(360.)).min(width);
-        Bounds::new(
-            display.origin + point(if edge == "左侧" { px(0.) } else { width - w }, px(32.)),
-            size(w, height - px(40.)),
-        )
     } else {
-        let h = (height * ratio).max(px(215.)).min(height);
-        Bounds::new(
-            display.origin
-                + point(
-                    px(0.),
-                    if edge == "顶部" {
-                        px(32.)
-                    } else {
-                        height - h
-                    },
-                ),
-            size(width, h),
-        )
+        let [x, y, w, h] = dock.rect(width.into(), height.into());
+        Bounds::new(display.origin + point(px(x), px(y)), size(px(w), px(h)))
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -122,6 +103,7 @@ fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> any
     } else {
         WindowOptions {
             titlebar: None,
+            window_background: WindowBackgroundAppearance::Blurred,
             kind: WindowKind::Floating,
             ..options
         }
@@ -142,6 +124,7 @@ fn main() -> anyhow::Result<()> {
         return mcp::run();
     }
     let db = History::open(rusqlite::Connection::open(zhifan::path()?)?)?;
+    db.expire()?;
     Application::new().run(move |cx| {
         gpui_component::init(cx);
         let model = cx.new(|cx| {
@@ -149,6 +132,25 @@ fn main() -> anyhow::Result<()> {
                 loop {
                     Timer::after(Duration::from_millis(500)).await;
                     if weak.update(cx, |m: &mut Model, cx| m.poll(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    Timer::after(Duration::from_secs(3600)).await;
+                    if weak
+                        .update(cx, |m: &mut Model, cx| match m.db.expire() {
+                            Ok(0) => (),
+                            Ok(_) => cx.notify(),
+                            Err(e) => {
+                                m.status = e.to_string();
+                                cx.notify()
+                            }
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
