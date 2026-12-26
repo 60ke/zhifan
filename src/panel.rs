@@ -14,6 +14,7 @@ enum Command {
     Settings,
     Record,
     Close,
+    Quit,
     Back,
     Copy(i64),
     Favorite(i64),
@@ -55,6 +56,10 @@ pub struct Panel {
     extent: f32,
     #[cfg(target_os = "linux")]
     desktop: Option<crate::desktop::Desktop>,
+    #[cfg(target_os = "linux")]
+    _tray: Option<Task<()>>,
+    tray_ready: bool,
+    hidden: bool,
     focus: FocusHandle,
     message: String,
 }
@@ -105,6 +110,10 @@ impl Panel {
             } else {
                 crate::desktop::Desktop::install(w, cx)
             },
+            #[cfg(target_os = "linux")]
+            _tray: (!history).then(|| crate::tray::install(&model, w, cx)),
+            tray_ready: false,
+            hidden: false,
             model,
             history,
             side,
@@ -129,8 +138,73 @@ impl Panel {
             focus,
             message: String::new(),
         };
+        #[cfg(target_os = "linux")]
+        if !history && sway::available() {
+            cx.spawn_in(w, async move |weak, cx| {
+                for ms in [50, 150, 350, 600] {
+                    Timer::after(Duration::from_millis(ms)).await;
+                    let Ok(false) = weak.update_in(cx, |p, _, cx| {
+                        p.hidden
+                            || sway::place(&dock::Dock::load(&p.model.read(cx).db), false).is_ok()
+                    }) else {
+                        break;
+                    };
+                }
+            })
+            .detach();
+        }
         p.refresh(cx);
         p
+    }
+    pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.hidden = false;
+        if self.history && !query.is_empty() && self.editing.is_none() {
+            self.search
+                .update(cx, |s, cx| s.set_value(query.to_owned(), w, cx));
+        }
+        cx.notify();
+        #[cfg(target_os = "linux")]
+        if let Some(d) = &mut self.desktop {
+            d.cancel();
+            if d.show(w).is_ok() {
+                return;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if !self.history
+            && sway::available()
+            && sway::place(&dock::Dock::load(&self.model.read(cx).db), true).is_ok()
+        {
+            return;
+        }
+        w.activate_window()
+    }
+    #[cfg(target_os = "linux")]
+    pub fn tray_event(
+        &mut self,
+        event: crate::tray::Event,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::tray::Event;
+        match event {
+            Event::Available(ready) => {
+                self.tray_ready = ready;
+                if !ready && self.hidden {
+                    self.tray_event(Event::Show, w, cx);
+                }
+            }
+            Event::Show => self.present("", w, cx),
+            Event::History => {
+                self.act(ShowHistory, cx);
+            }
+            Event::Toggle => {
+                self.act(Record, cx);
+            }
+            Event::Quit => cx.quit(),
+            Event::Recording(_) => {}
+        }
+        cx.notify();
     }
     #[cfg(target_os = "linux")]
     pub fn summon(&mut self, target: u32, w: &mut Window, cx: &mut Context<Self>) {
@@ -142,6 +216,7 @@ impl Panel {
             if d.summon(target, w).is_err() {
                 return;
             }
+            self.hidden = false;
             if d.armed() && self.editing.is_none() && !self.settings {
                 self.focus.focus(w);
                 self.message =
@@ -154,6 +229,22 @@ impl Panel {
             }
             cx.notify()
         }
+    }
+    fn hide(&mut self, w: &Window) {
+        if self.tray_ready {
+            self.hidden = true;
+            #[cfg(target_os = "linux")]
+            if sway::available() && sway::hide().is_ok() {
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(d) = &mut self.desktop
+                && d.hide().is_ok()
+            {
+                return;
+            }
+        }
+        w.minimize_window()
     }
     fn dismiss(&mut self, w: &mut Window, copy: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
@@ -170,11 +261,11 @@ impl Panel {
                 cx.notify();
                 return;
             }
-            w.minimize_window();
+            self.hide(w);
             return;
         }
         if !copy {
-            w.minimize_window()
+            self.hide(w)
         }
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -291,11 +382,7 @@ impl Panel {
                 Theme::change(model.read(cx).mode(), None, cx);
                 cx.refresh_windows()
             }
-            Record => model.update(cx, |m, cx| {
-                m.recording = !m.recording;
-                m.status.clear();
-                m.last = if m.recording { read(cx) } else { None };
-            }),
+            Record => model.update(cx, |m, cx| m.toggle(cx)),
             ShowHistory => {
                 open(model, true, self.search.read(cx).value().to_string(), cx)?;
                 return Ok(());
@@ -339,7 +426,7 @@ impl Panel {
                     .min(self.extent);
                 return Ok(());
             }
-            Edit(..) | Close => unreachable!(),
+            Edit(..) | Close | Quit => unreachable!(),
         }
         model.update(cx, |_, cx| cx.notify());
         Ok(())
@@ -363,8 +450,14 @@ impl Panel {
             self.message.clear();
             if tag { &self.tags } else { &self.body }.update(cx, |s, cx| s.focus(w, cx));
             cx.notify()
+        } else if matches!(a, Command::Quit) {
+            cx.quit()
         } else if matches!(a, Command::Close) {
-            w.remove_window()
+            if self.tray_ready {
+                self.dismiss(w, false, cx)
+            } else {
+                w.remove_window()
+            }
         } else {
             self.focus.focus(w);
             if !self.act(a, cx) {
@@ -375,11 +468,14 @@ impl Panel {
                 self.dismiss(w, true, cx)
             }
             #[cfg(target_os = "linux")]
-            if matches!(a, Command::Set("edge" | "ratio", _))
-                && let Some(d) = &self.desktop
-            {
+            if matches!(a, Command::Set("edge" | "ratio", _)) && !self.history {
                 let dock = dock::Dock::load(&self.model.read(cx).db);
-                if d.reposition(&dock, w.scale_factor()).is_ok() {
+                if self
+                    .desktop
+                    .as_ref()
+                    .is_some_and(|d| d.reposition(&dock, w.scale_factor()).is_ok())
+                    || (sway::available() && sway::place(&dock, false).is_ok())
+                {
                     self.side = dock.side();
                     self.offset = 0.;
                     self.target = 0.;
@@ -564,6 +660,7 @@ impl Render for Panel {
                     line()
                         .child(btn("‹ 返回", Back))
                         .child("知返设置")
+                        .child(btn("退出知返", Quit))
                         .child(msg.clone()),
                 );
             if let Some(action) = self.pending {
@@ -791,7 +888,7 @@ impl Render for Panel {
                 Record,
             ))
             .child(btn("设置", Settings))
-            .child(btn("×", Close));
+            .child(btn(if self.tray_ready { "收起" } else { "×" }, Close));
         let top = line()
             .justify_between()
             .child(img(m.icon.clone()).size(px(28.)))

@@ -11,6 +11,15 @@ fn main() {
         resvg::tiny_skia::Transform::from_scale(112. / 512., 112. / 512.),
         &mut pixmap.as_mut(),
     );
+    let mut argb = pixmap.data().to_vec();
+    for color in argb.chunks_exact_mut(4) {
+        color.rotate_right(1);
+    }
+    std::fs::write(
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("tray.argb"),
+        argb,
+    )
+    .unwrap();
     pixmap
         .save_png(std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icon.png"))
         .unwrap();

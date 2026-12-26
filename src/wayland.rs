@@ -1,0 +1,312 @@
+// A recording session owns its own Wayland connection. Dropping it wakes the
+// worker even when the clipboard is idle. No primary-selection reads.
+use super::{Content, Model};
+use anyhow::{Result, ensure};
+use gpui::{Context, Image, ImageFormat, Task};
+use rustix::event::{PollFd, PollFlags, poll};
+use std::{
+    collections::HashMap,
+    io::Read,
+    os::{fd::AsFd, unix::net::UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use wayland_client::{
+    Connection, Dispatch, Proxy, QueueHandle, delegate_noop, event_created_child,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_registry::WlRegistry, wl_seat::WlSeat},
+};
+use wayland_protocols::ext::data_control::v1::client::{
+    ext_data_control_device_v1 as ext_device, ext_data_control_manager_v1::ExtDataControlManagerV1,
+    ext_data_control_offer_v1 as ext_offer,
+};
+use wayland_protocols_wlr::data_control::v1::client::{
+    zwlr_data_control_device_v1 as wlr_device,
+    zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
+    zwlr_data_control_offer_v1 as wlr_offer,
+};
+
+pub struct Watch {
+    _cancel: UnixStream,
+    active: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
+
+pub fn start(cx: &mut Context<Model>) -> Result<Watch> {
+    let (cancel, stop) = UnixStream::pair()?;
+    let active = Arc::new(AtomicBool::new(true));
+    let enabled = active.clone();
+    let (tx, rx) = async_channel::bounded(2);
+    std::thread::Builder::new()
+        .name("clipboard-wayland".into())
+        .spawn(move || {
+            let mut state = State {
+                active: enabled,
+                tx,
+                ready: false,
+                finished: false,
+                types: HashMap::new(),
+            };
+            if let Err(e) = state.run(stop) {
+                eprintln!("Wayland clipboard: {e}");
+            }
+        })?;
+    let session = active.clone();
+    let task = cx.spawn(async move |weak, cx| {
+        while let Ok(value) = rx.recv().await {
+            if !session.load(Ordering::Acquire)
+                || weak.update(cx, |m, cx| m.capture(value, cx)).is_err()
+            {
+                return;
+            }
+        }
+        if !session.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = weak.update(cx, |m, cx| {
+            m.recording = false;
+            m.status = "Wayland 后台读取不可用，已暂停".into();
+            cx.notify();
+        });
+    });
+    Ok(Watch {
+        active,
+        _cancel: cancel,
+        _task: task,
+    })
+}
+
+struct State {
+    active: Arc<AtomicBool>,
+    tx: async_channel::Sender<Option<Content>>,
+    ready: bool,
+    finished: bool,
+    types: HashMap<u32, Vec<String>>,
+}
+
+impl State {
+    fn selection(&mut self, id: u32, conn: &Connection, request: impl FnOnce(String, &UnixStream)) {
+        let types = self.types.remove(&id).unwrap_or_default();
+        if !self.ready || !self.active.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(mime) = choose(&types) else {
+            return;
+        };
+        let Ok((reader, writer)) = UnixStream::pair() else {
+            return;
+        };
+        request(mime.to_string(), &writer);
+        drop(writer);
+        if conn.flush().is_ok()
+            && let Ok(content) = receive(reader, mime)
+            && self.active.load(Ordering::Acquire)
+        {
+            let _ = self.tx.send_blocking(Some(content));
+        }
+    }
+    fn run(&mut self, stop: UnixStream) -> Result<()> {
+        let conn = Connection::connect_to_env()?;
+        let (globals, mut queue) = registry_queue_init::<Self>(&conn)?;
+        let q = queue.handle();
+        let seat: WlSeat = globals.bind(&q, 1..=1, ())?;
+        if let Ok(manager) = globals.bind::<ExtDataControlManagerV1, _, _>(&q, 1..=1, ()) {
+            manager.get_data_device(&seat, &q, ());
+        } else {
+            let manager: ZwlrDataControlManagerV1 = globals.bind(&q, 1..=1, ())?;
+            manager.get_data_device(&seat, &q, ());
+        }
+        // Initial offers describe the pre-existing clipboard. Do not request their bytes.
+        queue.roundtrip(self)?;
+        self.ready = true;
+        while !self.finished && !self.tx.is_closed() {
+            queue.dispatch_pending(self)?;
+            if self.finished {
+                break;
+            }
+            conn.flush()?;
+            let Some(guard) = queue.prepare_read() else {
+                continue;
+            };
+            let mut fds = [
+                PollFd::new(&stop, PollFlags::IN),
+                PollFd::from_borrowed_fd(guard.connection_fd(), PollFlags::IN),
+            ];
+            poll(&mut fds, None)?;
+            if !fds[0].revents().is_empty() {
+                break;
+            }
+            guard.read()?;
+        }
+        Ok(())
+    }
+}
+
+fn choose(types: &[String]) -> Option<&'static str> {
+    if types.len() >= 128
+        || types.iter().any(|v| {
+            matches!(
+                v.as_str(),
+                "x-kde-passwordManagerHint"
+                    | "application/x-kde-passwordManagerHint"
+                    | "application/x-kde-onlyReplaceEmpty"
+                    | "application/x-keepassxc"
+                    | "application/x-qt-windows-mime;value=\"Clipboard Viewer Ignore\""
+            )
+        })
+    {
+        return None;
+    }
+    [
+        "text/plain;charset=utf-8",
+        "text/plain;charset=UTF-8",
+        "UTF8_STRING",
+        "text/plain",
+        "image/png",
+    ]
+    .into_iter()
+    .find(|mime| types.iter().any(|v| v == mime))
+}
+
+fn receive(mut stream: UnixStream, mime: &str) -> Result<Content> {
+    let image = mime == "image/png";
+    let limit = if image { 8 * 1024 * 1024 } else { 262144 };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        stream.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        ensure!(bytes.len() + n <= limit, "剪贴板内容过大");
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    if image {
+        ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "无效 PNG");
+        Ok(Content::Png(Image::from_bytes(ImageFormat::Png, bytes)))
+    } else {
+        let text = String::from_utf8(bytes)?;
+        ensure!(!text.trim().is_empty(), "空文本");
+        Ok(Content::Text(text))
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for State {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: <WlRegistry as Proxy>::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+delegate_noop!(State: ignore WlSeat);
+delegate_noop!(State: ignore ExtDataControlManagerV1);
+delegate_noop!(State: ignore ZwlrDataControlManagerV1);
+
+// The staging ext and wlroots protocols use the same offer and selection semantics.
+macro_rules! protocol {
+    ($device:ident, $dev:ident, $offer:ident, $obj:ident) => {
+        impl Dispatch<$offer::$obj, ()> for State {
+            fn event(
+                state: &mut Self, proxy: &$offer::$obj, event: $offer::Event,
+                _: &(), _: &Connection, _: &QueueHandle<Self>,
+            ) {
+                if let $offer::Event::Offer { mime_type } = event {
+                    let types = state.types.entry(proxy.id().protocol_id()).or_default();
+                    if types.len() < 128 && mime_type.len() < 256 {
+                        types.push(mime_type);
+                    }
+                }
+            }
+        }
+        impl Dispatch<$device::$dev, ()> for State {
+            event_created_child!(State, $device::$dev, [
+                $device::EVT_DATA_OFFER_OPCODE => ($offer::$obj, ())
+            ]);
+            fn event(
+                state: &mut Self, _: &$device::$dev, event: $device::Event,
+                _: &(), conn: &Connection, _: &QueueHandle<Self>,
+            ) {
+                match event {
+                    $device::Event::Selection { id: Some(offer) } => {
+                        state.selection(offer.id().protocol_id(), conn, |mime, writer| {
+                            offer.receive(mime, writer.as_fd());
+                        });
+                        offer.destroy();
+                    }
+                    $device::Event::Selection { id: None } => {
+                        let _ = state.tx.try_send(None);
+                    }
+                    $device::Event::PrimarySelection { id: Some(offer) } => {
+                        state.types.remove(&offer.id().protocol_id());
+                        offer.destroy();
+                    }
+                    $device::Event::Finished => state.finished = true,
+                    _ => (),
+                }
+            }
+        }
+    };
+}
+protocol!(
+    ext_device,
+    ExtDataControlDeviceV1,
+    ext_offer,
+    ExtDataControlOfferV1
+);
+protocol!(
+    wlr_device,
+    ZwlrDataControlDeviceV1,
+    wlr_offer,
+    ZwlrDataControlOfferV1
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paused_transfer_is_never_requested() {
+        let (tx, _rx) = async_channel::bounded(1);
+        let mut state = State {
+            tx,
+            active: Arc::new(AtomicBool::new(true)),
+            ready: true,
+            finished: false,
+            types: HashMap::new(),
+        };
+        state.types.insert(3, vec!["text/plain".into()]);
+        state.active.store(false, Ordering::Release);
+        let (client, _server) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        state.selection(3, &conn, |_, _| {
+            panic!("requested content after cancellation")
+        });
+        assert!(state.types.is_empty());
+    }
+    #[test]
+    fn ignores_sensitive_hints_and_unknown_formats() {
+        assert_eq!(
+            choose(&["text/plain".into(), "x-kde-passwordManagerHint".into()]),
+            None
+        );
+        assert_eq!(choose(&["text/html".into()]), None);
+        assert_eq!(
+            choose(&["image/png".into(), "text/plain".into()]),
+            Some("text/plain")
+        );
+    }
+}

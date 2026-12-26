@@ -12,3 +12,9 @@ Terminal=false
 Categories=Utility;
 Keywords=clipboard;paste;history;
 StartupWMClass=zhifan
+Actions=History;
+
+[Desktop Action History]
+Name=All history
+Name[zh_CN]=全部历史
+Exec=zhifan --history

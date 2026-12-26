@@ -1,9 +1,17 @@
 #[cfg(target_os = "linux")]
 mod desktop;
 mod dock;
+#[cfg(target_os = "linux")]
+mod instance;
 mod mcp;
 mod output;
 mod panel;
+#[cfg(target_os = "linux")]
+mod sway;
+#[cfg(target_os = "linux")]
+mod tray;
+#[cfg(target_os = "linux")]
+mod wayland;
 use gpui::*;
 use gpui_component::{Root, Theme, ThemeMode};
 use std::{sync::Arc, time::Duration};
@@ -30,6 +38,9 @@ fn read(cx: &App) -> Option<Content> {
 }
 
 struct Model {
+    #[cfg(target_os = "linux")]
+    wayland: Option<wayland::Watch>,
+    windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
     output: output::ImageWriter,
     db: History,
     recording: bool,
@@ -38,12 +49,40 @@ struct Model {
     status: String,
 }
 impl Model {
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.status.clear();
+        self.last = None;
+        self.recording = !self.recording;
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            self.wayland = None;
+            if self.recording {
+                match wayland::start(cx) {
+                    Ok(watch) => self.wayland = Some(watch),
+                    Err(e) => {
+                        self.recording = false;
+                        self.status = e.to_string();
+                    }
+                }
+            }
+            return;
+        }
+        if self.recording {
+            self.last = read(cx);
+        }
+    }
     fn poll(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.wayland.is_some() {
+            return;
+        }
         if !self.recording {
             return;
         }
-        let value = read(cx);
-        if self.last == value {
+        self.capture(read(cx), cx);
+    }
+    fn capture(&mut self, value: Option<Content>, cx: &mut Context<Self>) {
+        if !self.recording || self.last == value {
             return;
         }
         if let Some(content) = &value {
@@ -56,6 +95,10 @@ impl Model {
                 Err(e) => {
                     self.status = e.to_string();
                     self.recording = false;
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.wayland = None;
+                    }
                 }
             }
             cx.notify()
@@ -79,6 +122,18 @@ impl Model {
 }
 
 fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> anyhow::Result<()> {
+    let index = usize::from(history);
+    let previous = model.read(cx).windows[index].clone();
+    if let Some((window, weak)) = previous
+        && let Some(panel) = weak.upgrade()
+        && window
+            .update(cx, |_, w, cx| {
+                panel.update(cx, |p, cx| p.present(&query, w, cx))
+            })
+            .is_ok()
+    {
+        return Ok(());
+    }
     let db = &model.read(cx).db;
     let dock = dock::Dock::load(db);
     let side = !history && dock.side();
@@ -114,7 +169,10 @@ fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> any
         } else {
             "知返"
         });
-        let panel = cx.new(|cx| panel::Panel::new(model, history, side, query, w, cx));
+        let panel = cx.new(|cx| panel::Panel::new(model.clone(), history, side, query, w, cx));
+        model.update(cx, |m, _| {
+            m.windows[index] = Some((w.window_handle(), panel.downgrade()))
+        });
         cx.new(|cx| Root::new(panel, w, cx))
     })?;
     Ok(())
@@ -123,17 +181,53 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         return mcp::run();
     }
-    let db = History::open(rusqlite::Connection::open(zhifan::path()?)?)?;
+    let history = std::env::args().nth(1).as_deref() == Some("--history");
+    let path = zhifan::path()?;
+    #[cfg(target_os = "linux")]
+    let Some(requests) = instance::acquire(&path, history)? else {
+        return Ok(());
+    };
+    let db = History::open(rusqlite::Connection::open(path)?)?;
     db.expire()?;
     Application::new().run(move |cx| {
         gpui_component::init(cx);
         let model = cx.new(|cx| {
-            cx.spawn(async move |weak, cx| {
-                loop {
-                    Timer::after(Duration::from_millis(500)).await;
-                    if weak.update(cx, |m: &mut Model, cx| m.poll(cx)).is_err() {
-                        break;
+            #[cfg(target_os = "linux")]
+            let events = desktop::clipboard_changes().ok();
+            #[cfg(target_os = "linux")]
+            let has_events = events.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let has_events = false;
+            #[cfg(target_os = "linux")]
+            if let Some(changes) = events {
+                cx.spawn(async move |weak, cx| {
+                    while changes.recv().await.is_ok() {
+                        Timer::after(Duration::from_millis(12)).await;
+                        let _ = changes.try_recv();
+                        if weak.update(cx, |m: &mut Model, cx| m.poll(cx)).is_err() {
+                            return;
+                        }
                     }
+                })
+                .detach();
+            }
+            // Some owners (e.g. Tk) change data without reclaiming CLIPBOARD.
+            // Recheck occasionally, especially sparingly for large PNG payloads.
+            cx.spawn(async move |weak, cx| {
+                let mut delay = 500;
+                loop {
+                    Timer::after(Duration::from_millis(delay)).await;
+                    let Ok(next) = weak.update(cx, |m: &mut Model, cx| {
+                        m.poll(cx);
+                        match (&m.last, has_events) {
+                            (Some(Content::Png(_)), true) => 5000,
+                            (_, true) => 1000,
+                            _ => 500,
+                        }
+                    }) else {
+                        break;
+                    };
+                    delay = next;
                 }
             })
             .detach();
@@ -157,6 +251,9 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             Model {
+                #[cfg(target_os = "linux")]
+                wayland: None,
+                windows: Default::default(),
                 output: Default::default(),
                 db,
                 recording: false,
@@ -175,9 +272,30 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        if let Err(e) = open(model, false, String::new(), cx) {
+        #[cfg(target_os = "linux")]
+        {
+            let model = model.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(history) = requests.recv().await {
+                    if cx
+                        .update(|cx| {
+                            if let Err(e) = open(model.clone(), history, String::new(), cx) {
+                                eprintln!("无法打开知返: {e}");
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        if let Err(e) = open(model.clone(), false, String::new(), cx) {
             eprintln!("{e:#}");
             cx.quit()
+        } else if history && let Err(e) = open(model, true, String::new(), cx) {
+            eprintln!("{e:#}")
         }
     });
     Ok(())
