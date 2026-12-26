@@ -75,6 +75,56 @@ def expect_color(panel, rgb):
     raise AssertionError("missing expected thumbnail color")
 
 
+def check_location(path):
+    # Locate a non-first match by ID, inspect its unfiltered neighbor, then
+    # return after both the result index and the history index have changed.
+    key("slash")
+    time.sleep(0.2)
+    key("Control_L", "a")
+    for c in "marker":
+        key(c)
+    time.sleep(0.6)
+    key("Escape")
+    time.sleep(0.2)
+    key("Right")
+    time.sleep(0.2)
+    key("space")
+    time.sleep(0.2)
+    key("l")
+    time.sleep(0.6)
+    expect_clip("need")
+    key("Right")
+    key("Return")
+    expect_clip("record 49999")
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO clips(body,created) VALUES('marker newest',110000)")
+    time.sleep(1.5)
+    key("Escape")
+    time.sleep(0.65)
+    key("Return")
+    expect_clip("marker middle")
+    key("Right")
+    key("Return")
+    expect_clip("marker oldest")
+    key("l")
+    time.sleep(0.6)
+    key("Left")
+    key("Return")
+    expect_clip("record 40001")
+    # A missing anchor must never cause Enter to copy a replacement.
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM clips WHERE id=40000")
+    key("Escape")
+    time.sleep(0.7)
+    key("Return")
+    time.sleep(0.25)
+    expect_clip("record 40001")
+    key("Home")
+    key("Return")
+    expect_clip("marker newest")
+    print("Locate from preview and list, adjacent rows, return after insertion and deletion OK")
+
+
 def check_images(panel, path):
     red, blue = bytes([220, 45, 20]), bytes([40, 40, 225])
     with sqlite3.connect(path) as db:
@@ -124,6 +174,9 @@ with tempfile.TemporaryDirectory() as tmp:
         """)
         db.execute("UPDATE clips SET body=?,tags='UX client' WHERE id=1", [oldest])
         db.execute("UPDATE clips SET body='need',tags='UX' WHERE id=2")
+        db.executemany("UPDATE clips SET body=? WHERE id=?",
+                       [("marker first", 60000), ("marker middle", 50000),
+                        ("marker oldest", 40000)])
     env = dict(os.environ, XDG_DATA_HOME=tmp)
     env.pop("WAYLAND_DISPLAY", None)
     app = subprocess.Popen([sys.argv[1]], env=env)
@@ -159,6 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(0.6)
         key("Return")
         expect_clip("need")
+        check_location(path)
         check_images(panel, path)
         assert app.poll() is None
         print(

@@ -39,6 +39,8 @@ enum Command {
     ConfirmCleanup,
     CancelCleanup,
     Set(&'static str, &'static str),
+    Locate(i64),
+    ReturnResults,
     Jump(usize),
     Preview(i64),
     Filter(Kind),
@@ -69,6 +71,10 @@ pub struct Panel {
     ids: Vec<i64>,
     cards: std::collections::HashMap<i64, Clip>,
     criteria: Search,
+    // IDs stay stable when clipboard entries arrive during an async search.
+    saved_results: Option<(Search, i64)>,
+    pending_location: Option<i64>,
+    location_missing: bool,
     searching: Option<Arc<()>>,
     submit: Option<std::time::Instant>,
     selected: usize,
@@ -109,6 +115,13 @@ impl Panel {
         .detach();
         cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
             InputEvent::Change => {
+                // Programmatic navigation already started the matching search.
+                if p.pending_location.is_some()
+                    && p.search.read(cx).value().trim() == p.criteria.text
+                {
+                    return;
+                }
+                p.forget_location();
                 p.message.clear();
                 p.selected = 0;
                 p.target = 0.;
@@ -116,7 +129,10 @@ impl Panel {
                 p.refresh(w, cx)
             }
             InputEvent::PressEnter { .. } => {
-                if p.selection.mode != Mode::Off {
+                if p.selection.mode != Mode::Off
+                    || p.pending_location.is_some()
+                    || p.location_missing
+                {
                     p.focus.focus(w);
                     return;
                 }
@@ -212,6 +228,9 @@ impl Panel {
             ids: vec![],
             cards: Default::default(),
             criteria: Search::default(),
+            saved_results: None,
+            pending_location: None,
+            location_missing: false,
             searching: None,
             submit: None,
             selected: 0,
@@ -516,6 +535,41 @@ impl Panel {
             self.hide(w)
         }
     }
+    fn forget_location(&mut self) {
+        self.saved_results = None;
+        self.pending_location = None;
+        self.location_missing = false;
+    }
+
+    fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
+        let (criteria, id) = match action {
+            Locate(id) if self.criteria != Search::default() && self.ids.contains(&id) => {
+                self.saved_results = Some((self.criteria.clone(), id));
+                (Search::default(), id)
+            }
+            ReturnResults => {
+                let Some(saved) = self.saved_results.take() else {
+                    return;
+                };
+                saved
+            }
+            _ => return,
+        };
+        self.focus.focus(w);
+        self.message.clear();
+        self.preview = None;
+        self.pending_location = Some(id);
+        self.location_missing = false;
+        self.starred = criteria.favorites;
+        self.filter = criteria.filter;
+        self.selected = 0;
+        self.offset = 0.;
+        self.target = 0.;
+        self.search
+            .update(cx, |s, cx| s.set_value(criteria.text, w, cx));
+        self.refresh(w, cx);
+    }
+
     fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.submit = None;
         let criteria = Search {
@@ -561,13 +615,30 @@ impl Panel {
                         {
                             p.preview = None;
                         }
-                        if p.selected > 0 {
+                        if let Some(id) = p.pending_location.take() {
+                            if let Some(index) = ids.iter().position(|&v| v == id) {
+                                p.selected = index;
+                                let center = (index as f32 + 0.5) * p.step - p.span / 2.;
+                                p.target =
+                                    center.clamp(0., (ids.len() as f32 * p.step - p.span).max(0.));
+                                p.offset = p.target;
+                                p.last_frame = None;
+                            } else {
+                                p.location_missing = true;
+                                p.message = "原记录已删除或不再匹配".into();
+                            }
+                        } else if p.selected > 0 || p.saved_results.is_some() {
                             let old = p.selected;
-                            p.selected = p
+                            let located = p
                                 .ids
                                 .get(old)
-                                .and_then(|id| ids.iter().position(|i| i == id))
-                                .unwrap_or_else(|| old.min(ids.len().saturating_sub(1)));
+                                .and_then(|id| ids.iter().position(|i| i == id));
+                            if p.saved_results.is_some() && located.is_none() && !p.ids.is_empty() {
+                                p.location_missing = true;
+                                p.message = "原记录已删除".into();
+                            }
+                            p.selected =
+                                located.unwrap_or_else(|| old.min(ids.len().saturating_sub(1)));
                             let shift = (p.selected as f32 - old as f32) * p.step;
                             p.offset = (p.offset + shift).max(0.);
                             p.target = (p.target + shift).max(0.);
@@ -734,6 +805,7 @@ impl Panel {
                 self.settings = true
             }
             Filter(filter) => {
+                self.forget_location();
                 self.filter = filter;
                 self.selected = 0;
                 self.offset = 0.;
@@ -753,12 +825,14 @@ impl Panel {
                 self.editing = None
             }
             Starred | Home => {
+                self.forget_location();
                 self.starred = matches!(a, Starred);
                 self.selected = 0;
                 self.offset = 0.;
                 self.target = 0.;
             }
             Jump(index) => {
+                self.location_missing = false;
                 self.selected = index.min(self.ids.len().saturating_sub(1));
                 let left = self.selected as f32 * self.step;
                 self.target = self
@@ -771,7 +845,9 @@ impl Panel {
                 }
                 return Ok(());
             }
-            Manage(_) | Edit(..) | Close | Quit | Archive(_) => unreachable!(),
+            Locate(_) | ReturnResults | Manage(_) | Edit(..) | Close | Quit | Archive(_) => {
+                unreachable!()
+            }
         }
         model.update(cx, |_, cx| cx.notify());
         Ok(())
@@ -844,7 +920,9 @@ impl Panel {
                 _ => self.selection.reset(),
             }
         }
-        if let Command::Archive(import) = a {
+        if matches!(a, Locate(_) | ReturnResults) {
+            self.navigate(a, w, cx);
+        } else if let Command::Archive(import) = a {
             self.choose_archive(import, cx)
         } else if let Command::Edit(id, tag) = a {
             let Ok(row) = self.criteria.preview(&self.model.read(cx).db, id) else {
@@ -975,12 +1053,29 @@ impl Render for Panel {
                         p.trigger(Back, w, cx)
                     } else if !p.focus.is_focused(w) {
                         p.focus.focus(w)
+                    } else if p.saved_results.is_some() {
+                        p.trigger(ReturnResults, w, cx)
                     } else {
                         p.dismiss(w, false, cx)
                     }
                     return;
                 }
                 if !p.focus.is_focused(w) || p.settings || p.editing.is_some() {
+                    return;
+                }
+                if key == "l"
+                    && !e.is_held
+                    && e.keystroke.modifiers == Modifiers::default()
+                    && p.selection.mode == Mode::Off
+                    && !p.location_missing
+                    && p.criteria != Search::default()
+                    && let Some(id) = p
+                        .preview
+                        .as_ref()
+                        .map(|v| v.0)
+                        .or_else(|| p.ids.get(p.selected).copied())
+                {
+                    p.trigger(Locate(id), w, cx);
                     return;
                 }
                 if let Some((id, _, _)) = &p.preview {
@@ -1047,6 +1142,11 @@ impl Render for Panel {
                     {
                         p.trigger(Copy(id), w, cx);
                     }
+                    return;
+                }
+                if p.location_missing
+                    && !matches!(key, "left" | "right" | "up" | "down" | "home" | "end")
+                {
                     return;
                 }
                 if let Some(&id) = p.ids.get(p.selected) {
@@ -1130,11 +1230,13 @@ impl Render for Panel {
         if self.preview.is_none() {
             self.images.close_preview(w);
         }
+        let filtered = self.criteria != Search::default();
         if let Some((id, body, image)) = &self.preview {
             let bar = line()
                 .child(btn("‹ 返回", Back))
                 .child(btn("编辑", Edit(*id, false)))
                 .child(btn("复制", Copy(*id)))
+                .when(filtered, |s| s.child(btn("定位", Locate(*id))))
                 .child(msg.clone());
             let content = div()
                 .flex_1()
@@ -1392,7 +1494,11 @@ impl Render for Panel {
                 self.images.request(id, false, &m.db_path, cx);
             }
         }
-        let position = format!("{}/{}", (start + 1).min(total), total);
+        let position = if self.location_missing {
+            format!("–/{total}")
+        } else {
+            format!("{}/{}", (self.selected + 1).min(total), total)
+        };
         let ruler = line()
             .child(btn("↤", Jump(0)))
             .children((0..12).map(|i| {
@@ -1403,7 +1509,7 @@ impl Render for Panel {
                     .pt(px(7.))
                     .cursor_pointer()
                     .child(div().h(px(4.)).rounded_sm().bg(rgb(
-                        if total > 0 && i * total <= start * 12 {
+                        if total > 0 && !self.location_missing && i * total <= self.selected * 12 {
                             accent
                         } else {
                             muted
@@ -1414,7 +1520,7 @@ impl Render for Panel {
                         cx.listener(move |p, _, w, cx| p.trigger(Jump(index), w, cx)),
                     )
             }))
-            .child(position);
+            .child(position.clone());
         let search = line()
             .flex_1()
             .when(!compact, |s| s.max_w(px(410.)))
@@ -1430,6 +1536,14 @@ impl Render for Panel {
                     .small(),
             );
         let tabs = || {
+            if self.saved_results.is_some() {
+                return line()
+                    .child(btn("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
+                    .when(!self.history && !compact, |s| {
+                        s.child(btn("全部历史", ShowHistory))
+                    })
+                    .when(compact, |s| s.child(position.clone()));
+            }
             line()
                 .child(
                     btn("全部", Home)
@@ -1555,6 +1669,10 @@ impl Render for Panel {
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(42.));
                 let delta = f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y });
+                if p.location_missing {
+                    p.message.clear();
+                    p.location_missing = false;
+                }
                 p.target = scroll_target(p.offset, p.target, delta, p.extent, e.delta.precise());
                 let first = (p.target / p.step).floor() as usize;
                 let last = ((p.target + span) / p.step).ceil() as usize;
@@ -1575,7 +1693,7 @@ impl Render for Panel {
                     .filter_map(|(i, id)| self.cards.get(id).map(|row| (i + start, row)))
                     .map(|(i, r)| {
                         let id = r.id;
-                        let selected = self.selected == i;
+                        let selected = !self.location_missing && self.selected == i;
                         let picking = self.selection.mode == Mode::Picking;
                         let checked = self.selection.ids.contains(&id);
                         let kind = if r.image {
@@ -1610,9 +1728,21 @@ impl Render for Panel {
                             line()
                                 .text_size(px(12.))
                                 .text_color(rgb(muted))
-                                .child(r.time.clone())
                                 .when(
-                                    !picking && (self.history || (!vertical && self.step > 235.)),
+                                    !filtered
+                                        || picking
+                                        || single_line
+                                        || (!vertical && self.step >= 238.),
+                                    |s| s.child(r.time.clone()),
+                                )
+                                .when(filtered && !picking, |s| {
+                                    s.child(btn("定位", Locate(id)).text_color(rgb(accent)))
+                                })
+                                .when(
+                                    !picking
+                                        && (single_line
+                                            || (self.history && !filtered)
+                                            || (!vertical && (filtered || self.step > 235.))),
                                     |s| s.child(btn("预览", Preview(id))),
                                 )
                                 .when(!vertical && i - start < 9, |s| {
@@ -1783,6 +1913,7 @@ impl Render for Panel {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                                    p.location_missing = false;
                                     p.selected = i;
                                     if p.history
                                         && (picking

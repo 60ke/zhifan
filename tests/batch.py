@@ -55,6 +55,7 @@ def check(path):
     history.set_input_focus(X.RevertToParent, X.CurrentTime)
     d.sync()
     time.sleep(0.35)
+
     def remaining():
         with sqlite3.connect(path) as db:
             return db.execute(
@@ -104,6 +105,23 @@ def check(path):
     key("x")
     key("Escape")
     time.sleep(0.45)
+    # Locate the second result while favorites, tag presence and text filters
+    # are all active. Returning must scope Select All to the original results.
+    click(history, 910, 24)
+    click(history, 244, 61)
+    click(history, 886, 170)
+    key("Return")
+    assert subprocess.check_output(["xclip", "-selection", "clipboard", "-out"],
+                                   timeout=3) == b"two"
+    key("Down")
+    key("Return")
+    assert subprocess.check_output(["xclip", "-selection", "clipboard", "-out"],
+                                   timeout=3) == b"one"
+    click(history, 892, 24)
+    key("Return")
+    assert subprocess.check_output(["xclip", "-selection", "clipboard", "-out"],
+                                   timeout=3) == b"two"
+    print("Mouse locate and return from filtered history OK")
     key("Control_L", "a")
     key("Delete")
     with sqlite3.connect(path) as db:
