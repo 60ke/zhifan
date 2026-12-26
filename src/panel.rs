@@ -56,6 +56,7 @@ enum Command {
     Set(&'static str, &'static str),
     Locate(i64),
     ReturnResults,
+    ToggleRestored,
     Jump(usize),
     Preview(i64),
     Zoom(viewer::Zoom),
@@ -77,6 +78,7 @@ pub(crate) struct HistoryView {
     anchor: Option<i64>,
     saved_results: Option<(Search, i64)>,
     missing: bool,
+    before_restore: Option<Search>,
 }
 
 struct Editor {
@@ -114,6 +116,8 @@ impl Editor {
 struct SearchTask {
     _alive: Arc<()>,
     accept_list_enter: bool,
+    last: bool,
+    locate: bool,
     submit: Option<(std::time::Instant, FocusHandle)>,
 }
 
@@ -158,6 +162,8 @@ pub struct Panel {
     saved_results: Option<(Search, i64)>,
     pending_location: Option<i64>,
     saved_id: Option<i64>,
+    recent_restore: Option<zhifan::search::Identities>,
+    before_restore: Option<Search>,
     location_missing: bool,
     searching: Option<SearchTask>,
     selected: usize,
@@ -224,6 +230,8 @@ impl Panel {
     fn cancel_submit(&mut self) {
         if let Some(task) = &mut self.searching {
             task.submit = None;
+            task.last = false;
+            task.locate = false;
         }
     }
 
@@ -340,7 +348,12 @@ impl Panel {
             images: Default::default(),
             ids: vec![],
             cards: Default::default(),
-            criteria: Search::default(),
+            criteria: Search {
+                restored: view.criteria.restored,
+                ..Search::default()
+            },
+            recent_restore: None,
+            before_restore: view.before_restore,
             matcher: Default::default(),
             saved_results: view.saved_results,
             pending_location: view.anchor,
@@ -837,7 +850,17 @@ impl Panel {
             .filter(|_| self.location_missing && self.criteria != Search::default())
     }
 
+    fn offer_restored(&self) -> bool {
+        self.recent_restore.is_some()
+            && self.criteria.restored.is_none()
+            && self.undo.is_none()
+            && self.selection.mode == Mode::Off
+            && self.saved_results.is_none()
+            && self.saved_outside_filter().is_none()
+    }
+
     fn forget_location(&mut self) {
+        self.recent_restore = None;
         self.saved_id = None;
         self.saved_results = None;
         self.pending_location = None;
@@ -845,6 +868,27 @@ impl Panel {
     }
 
     fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
+        if action == ToggleRestored {
+            let view = if self.criteria.restored.is_some() {
+                HistoryView {
+                    criteria: self.before_restore.take().unwrap_or_default(),
+                    ..HistoryView::default()
+                }
+            } else if let Some(rows) = self.recent_restore.take() {
+                HistoryView {
+                    criteria: Search {
+                        restored: Some(rows),
+                        ..Search::default()
+                    },
+                    before_restore: Some(self.criteria.clone()),
+                    ..HistoryView::default()
+                }
+            } else {
+                return;
+            };
+            self.restore_view(view, w, cx);
+            return;
+        }
         let (criteria, id) = match action {
             Locate(id)
                 if self.criteria != Search::default()
@@ -865,6 +909,7 @@ impl Panel {
             criteria,
             anchor: Some(id),
             saved_results: self.saved_results.take(),
+            before_restore: self.before_restore.take(),
             missing: false,
         };
         self.restore_view(view, w, cx);
@@ -879,6 +924,9 @@ impl Panel {
         self.starred = view.criteria.favorites;
         self.filter = view.criteria.filter;
         self.saved_results = view.saved_results;
+        self.recent_restore = None;
+        self.before_restore = view.before_restore;
+        self.criteria.restored = view.criteria.restored;
         self.location_missing = view.missing;
         self.message.clear();
         self.refresh(w, cx);
@@ -904,6 +952,7 @@ impl Panel {
             text: self.search.read(cx).value().trim().to_string(),
             favorites: self.starred,
             filter: self.filter,
+            restored: self.criteria.restored.clone(),
         };
         let changed = self.criteria != criteria;
         if changed {
@@ -921,6 +970,8 @@ impl Panel {
         self.searching = Some(SearchTask {
             _alive: current,
             accept_list_enter: from_input && changed,
+            last: false,
+            locate: false,
             submit: None,
         });
         // An applied tag filter is already complete, unlike a phrase mid-typing.
@@ -941,7 +992,9 @@ impl Panel {
                 if alive.strong_count() == 0 {
                     return;
                 }
-                let submit = p.searching.take().and_then(|task| task.submit);
+                let Some(task) = p.searching.take() else {
+                    return;
+                };
                 p.cards.clear();
                 match result {
                     Ok((ids, matcher)) => {
@@ -949,6 +1002,12 @@ impl Panel {
                         if let Some(id) = p.pending_location.take() {
                             if let Some(index) = ids.iter().position(|&v| v == id) {
                                 p.saved_id = None;
+                                if p.recent_restore
+                                    .as_deref()
+                                    .is_some_and(|rows| rows.len() == 1)
+                                {
+                                    p.recent_restore = None;
+                                }
                                 p.selected = index;
                                 let center = (index as f64 + 0.5) * p.step - p.span / 2.;
                                 p.target =
@@ -1000,9 +1059,7 @@ impl Panel {
                         p.message = format!("读取历史失败 · {e}");
                     }
                 }
-                if let Some((pressed, focus)) = submit
-                    && w.is_window_active()
-                    && focus.is_focused(w)
+                if w.is_window_active()
                     && !p.settings
                     && p.editing.is_none()
                     && p.picker.is_none()
@@ -1011,12 +1068,24 @@ impl Panel {
                     && p.selection.mode == Mode::Off
                     && p.pending_location.is_none()
                     && !p.location_missing
-                    && let Some(&id) = p.ids.first()
+                    && !p.ids.is_empty()
                 {
-                    if pressed.elapsed() < Duration::from_millis(500) {
-                        p.trigger(Command::Copy(id), w, cx);
-                    } else {
-                        p.message = "搜索完成，请再次回车".into();
+                    let index = if task.last { p.ids.len() - 1 } else { 0 };
+                    let id = p.ids[index];
+                    if task.last && p.focus.is_focused(w) {
+                        p.selected = index;
+                        p.realign = true;
+                    }
+                    if task.locate && p.focus.is_focused(w) {
+                        p.trigger(Locate(id), w, cx);
+                    } else if let Some((pressed, focus)) = task.submit
+                        && focus.is_focused(w)
+                    {
+                        if pressed.elapsed() < Duration::from_millis(500) {
+                            p.trigger(Command::Copy(id), w, cx);
+                        } else {
+                            p.message = "搜索完成，请再次回车".into();
+                        }
                     }
                 }
                 cx.notify();
@@ -1255,6 +1324,7 @@ impl Panel {
                                 .or_else(|| self.ids.get(self.selected).copied())
                         },
                         saved_results: self.saved_results.clone(),
+                        before_restore: self.before_restore.clone(),
                         missing: self.location_missing,
                     };
                     open(model, Launch::History, Some(view), cx)?;
@@ -1338,8 +1408,8 @@ impl Panel {
                 self.jump(index);
                 return Ok(());
             }
-            Locate(_) | ReturnResults | Pick(_) | Manage(_) | Edit(..) | Recover | Close | Quit
-            | Archive(_) | Repair(_) | ResolveRepair(_) => {
+            Locate(_) | ReturnResults | ToggleRestored | Pick(_) | Manage(_) | Edit(..)
+            | Recover | Close | Quit | Archive(_) | Repair(_) | ResolveRepair(_) => {
                 unreachable!()
             }
         }
@@ -1440,6 +1510,9 @@ impl Panel {
         if self.selection.mode == Mode::Saving {
             return;
         }
+        if a != ToggleRestored {
+            self.recent_restore = None;
+        }
         if self.settings {
             self.navigation.reset(a);
         }
@@ -1470,7 +1543,7 @@ impl Panel {
                 _ => self.selection.reset(),
             }
         }
-        if matches!(a, Locate(_) | ReturnResults) {
+        if matches!(a, Locate(_) | ReturnResults | ToggleRestored) {
             self.navigate(a, w, cx);
         } else if let Command::Archive(action) = a {
             self.choose_archive(action, cx)
@@ -1652,6 +1725,31 @@ impl Render for Panel {
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
+                // Home, End and Locate can arrive in the same event burst as
+                // the query. Bind them to this scan, never the preceding rows.
+                if matches!(key, "home" | "end" | "l")
+                    && *mods == Modifiers::default()
+                    && p.focus.is_focused(w)
+                    && p.ids.is_empty()
+                    && p.pending_location.is_none()
+                    && p.selection.mode == Mode::Off
+                    && !p.settings
+                    && p.editing.is_none()
+                    && p.picker.is_none()
+                    && p.review.is_none()
+                    && p.preview.is_none()
+                    && let Some(task) = &mut p.searching
+                    && task.accept_list_enter
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    task.submit = None;
+                    task.locate = key == "l";
+                    if !task.locate {
+                        task.last = key == "end";
+                    }
+                    return;
+                }
                 if key != "enter" {
                     p.cancel_submit();
                 }
@@ -1730,6 +1828,8 @@ impl Render for Panel {
                         p.focus.focus(w)
                     } else if p.saved_results.is_some() {
                         p.trigger(ReturnResults, w, cx)
+                    } else if p.criteria.restored.is_some() {
+                        p.trigger(ToggleRestored, w, cx)
                     } else {
                         p.dismiss(w, false, cx)
                     }
@@ -1813,6 +1913,15 @@ impl Render for Panel {
                     w.prevent_default();
                     cx.stop_propagation();
                     p.begin_number(w, cx);
+                    return;
+                }
+                if key == "l"
+                    && !e.is_held
+                    && (p.location_missing || p.ids.is_empty())
+                    && p.offer_restored()
+                    && *mods == Modifiers::default()
+                {
+                    p.trigger(ToggleRestored, w, cx);
                     return;
                 }
                 if key == "l"
@@ -2643,6 +2752,11 @@ impl Render for Panel {
             (false, false) => "全部历史",
         };
         let tabs = || {
+            if self.criteria.restored.is_some() {
+                return line()
+                    .child(control("‹ 返回筛选", ToggleRestored).text_color(rgb(accent)))
+                    .child(div().text_size(px(12.)).child("本次恢复"));
+            }
             if self.saved_results.is_some() {
                 return line()
                     .child(control("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
@@ -2692,11 +2806,23 @@ impl Render for Panel {
             })
         };
         let dock_undo = !self.history && self.undo.is_some();
+        let offer_restored = self.offer_restored();
         let status = || {
             if let Some(id) = self.saved_outside_filter() {
                 control("查看已保存 · L", Locate(id))
                     .text_color(rgb(accent))
                     .bg(rgb(card))
+            } else if offer_restored {
+                control(
+                    if self.location_missing || self.ids.is_empty() {
+                        "查看已恢复 · L"
+                    } else {
+                        "查看已恢复"
+                    },
+                    ToggleRestored,
+                )
+                .text_color(rgb(accent))
+                .bg(rgb(card))
             } else if dock_undo {
                 line()
                     .when(compact, |s| s.flex_1().min_w_0())
@@ -2751,6 +2877,7 @@ impl Render for Panel {
                             && msg.is_empty()
                             && self.saved_outside_filter().is_none()
                             && !dock_undo
+                            && !offer_restored
                             && track_width >= 64.,
                         |s| s.child(self.track(track_width, accent, muted, cx)),
                     )
@@ -2758,7 +2885,8 @@ impl Render for Panel {
                     .when(
                         self.seek.number.is_none()
                             && self.saved_outside_filter().is_none()
-                            && !dock_undo,
+                            && !dock_undo
+                            && !offer_restored,
                         |s| s.child(counter().text_size(px(12.))),
                     ),
             )
@@ -2837,6 +2965,7 @@ impl Render for Panel {
                         .child(if self.searching.is_some() {
                             "正在查找…"
                         } else if self.starred
+                            || self.criteria.restored.is_some()
                             || self.filter != Kind::All
                             || !self.search.read(cx).value().is_empty()
                         {

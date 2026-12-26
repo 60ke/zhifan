@@ -95,6 +95,11 @@ impl Undo {
         self.rows.len()
     }
 
+    /// Identity only, so a post-restore filter never retains clipboard payloads.
+    pub fn identities(&self) -> crate::search::Identities {
+        self.rows.iter().map(|r| (r.id, r.origin.clone())).collect()
+    }
+
     pub fn single_id(&self) -> Option<i64> {
         match self.rows.as_slice() {
             [row] => Some(row.id),

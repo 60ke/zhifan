@@ -149,6 +149,10 @@ cargo run --locked
 
 点击「可撤销删除」后，记录立即移出数据库。60 秒内在同一窗口点[撤销删除](design/runtime-single-undo.png)，或让列表获得焦点后按 Ctrl+Z（macOS 也可用 ⌘Z）。单条删除后，按回车不会自动复制相邻内容。撤销后，如果当前筛选仍包含原记录，列表会重新选中它。
 
+单条记录恢复后如果不符合筛选条件，例如从「已共享」中删除再撤销，点击「查看已恢复」或按 L 可查看它。批量恢复后，点击同一入口可只看[本次恢复的记录](design/runtime-restored.png)。入口在恢复后临时显示，开始其他操作或更换筛选后会收起。
+
+在「本次恢复」内可以继续搜索、筛选类型或全选，不会包含之后复制的其他内容。点「返回筛选」或在列表中按 Esc 返回原筛选条件。这个临时范围只保留记录的标识，关闭窗口后消失。恢复的内容仍保存在历史中，沿用原保留期限。
+
 「全部历史」还支持多选后按 Delete，点击「可撤销删除」后可[整批撤销](design/runtime-undo.png)。恢复数据仅保留在内存中，退出应用或销毁对应窗口会提前结束撤销机会。超时后无法恢复。
 
 - 每个窗口仅暂存一批，最多 1000 条，正文、标签与 PNG 合计不超过 16 MiB。超过容量时整批保留，请分批操作。含暂存草稿时，先处理草稿才能使用此选项。
@@ -170,6 +174,8 @@ cargo run --locked
 | `#ÉTÉ résumé` | 可匹配标签「Été」和正文「Résumé」 |
 | `\#ffaa00` | 以井号开头的颜色值。直接输入 `#ffaa00` 会查找标签 |
 | `100%_safe`、`[a.*]` | 按原字符匹配，不会当作通配符或正则表达式 |
+
+输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以按 Home 或 End 选中第一条或最后一条结果，再按 L 定位或按回车复制。替换查询或切换窗口会取消等待中的操作。
 
 在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
 
@@ -384,6 +390,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/favorites.py ta
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/single_undo.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/restored.py target/debug/zhifan
 # 检查实际 60 秒撤销期限
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan

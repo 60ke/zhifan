@@ -120,6 +120,7 @@ impl Panel {
             return;
         };
         let restored_id = undo.single_id();
+        let identities = undo.identities();
         self.selection.mode = Mode::Saving;
         let model = self.model.clone();
         cx.spawn(async move |weak, cx| {
@@ -130,6 +131,7 @@ impl Panel {
                 p.selection = Selection::default();
                 match result {
                     Ok(n) => {
+                        p.recent_restore = Some(identities);
                         if let Some(id) = restored_id {
                             p.reset_position(Some(id));
                         }

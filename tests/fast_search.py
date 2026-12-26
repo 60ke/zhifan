@@ -75,6 +75,25 @@ def check(path):
         other.set_input_focus(X.RevertToParent, X.CurrentTime)
         d.sync()
         expect(b"two")
+        window.set_input_focus(X.RevertToParent, X.CurrentTime)
+        d.sync()
+        time.sleep(0.35)
+        key("slash")
+        key("Control_L", "a")
+        burst("e", "Escape", "End", "Return")
+        expect(b"one")  # the last row matches in its body
+        key("slash")
+        key("Control_L", "a")
+        burst("o", "Escape", "End", "l")
+        time.sleep(0.65)
+        key("Home")
+        key("Return")
+        expect(b"three")  # Locate moved into full history
+        key("Escape")
+        time.sleep(0.4)
+        key("Return")
+        expect(b"one")  # return to the last match, not the first
+        print(f"{width}px: rapid End, Enter and locate OK")
         print(f"{width}px: tag apply, rapid list Enter, navigation, replacement, blur and switch OK")
 
 

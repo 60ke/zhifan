@@ -16,11 +16,14 @@ pub enum Filter {
     Shared,
 }
 
+pub type Identities = std::sync::Arc<[(i64, String)]>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Search {
     pub text: String,
     pub favorites: bool,
     pub filter: Filter,
+    pub restored: Option<Identities>,
 }
 
 impl Search {
@@ -77,6 +80,17 @@ impl Search {
 
     fn scan(&self, conn: &Connection, matcher: &Matcher) -> Result<Vec<i64>> {
         let mut sql = String::from("SELECT id FROM clips WHERE 1");
+        // Match both parts: a deleted local ID may have since been reused.
+        let mut params = Vec::new();
+        if let Some(rows) = &self.restored {
+            sql.push_str(
+                " AND id IN (
+                SELECT a.clip_id FROM json_each(?1) AS entry
+                JOIN archive_ids AS a ON a.clip_id=json_extract(entry.value,'$[0]')
+                AND a.origin=json_extract(entry.value,'$[1]'))",
+            );
+            params.push(serde_json::to_string(rows.as_ref())?);
+        }
         if self.favorites {
             sql.push_str(" AND favorite=1");
         }
@@ -90,7 +104,7 @@ impl Search {
         matcher.clone().append_condition(conn, &mut sql)?;
         sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC");
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -277,6 +291,35 @@ impl History {
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Instant};
+
+    #[test]
+    fn restored_scope_excludes_new_rows_and_reused_ids() -> Result<()> {
+        let path = tempfile::tempdir()?;
+        let file = path.path().join("db");
+        let h = History::open(Connection::open(&file)?)?;
+        let a = h.save(None, "alpha", "work")?;
+        let b = h.save(None, "beta", "work")?;
+        let ids = std::collections::HashSet::from([a, b]);
+        let mut undo =
+            crate::deletion::Review::prepare(&file, &ids)?.delete_with_undo(&file, &ids)?;
+        let mut q = Search {
+            restored: Some(undo.identities()),
+            ..Search::default()
+        };
+        assert!(q.ids(&h.0)?.is_empty());
+        undo.restore()?;
+        h.save(None, "another alpha", "work")?;
+        assert_eq!(q.ids(&h.0)?, vec![b, a]);
+        q.text = "#work alpha".into();
+        assert_eq!(q.ids(&h.0)?, vec![a]);
+        h.delete(a)?;
+        h.0.execute(
+            "INSERT INTO clips(id,body,tags) VALUES(?,'alpha','work')",
+            [a],
+        )?;
+        assert!(q.ids(&h.0)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn local_calendar_boundaries_and_shared_dates() -> Result<()> {
