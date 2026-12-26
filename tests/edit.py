@@ -16,7 +16,7 @@ def focus(window):
 def replace(text):
     key("Control_L", "a")
     for c in text:
-        key(c)
+        key("space" if c == " " else c)
 
 
 def check(path):
@@ -52,6 +52,19 @@ def check(path):
     key("Control_L", "s")
     assert latest() == (3, "alpha", "blue", 0), latest()
     print("Esc confirmation and disjoint edits OK")
+    key("t")
+    replace("blue red")
+    focus(dock)
+    key("t")
+    replace("blue green")
+    focus(history)
+    key("Control_L", "s")
+    assert latest() == (3, "alpha", "blue red", 0), latest()
+    focus(dock)
+    key("Control_L", "s")
+    assert latest() == (3, "alpha", "blue red green", 0), latest()
+    print("Two live editors appended different tags to the same record")
+    focus(history)
     key("e")
     replace("beta")
     focus(dock)
@@ -61,9 +74,9 @@ def check(path):
     key("Control_L", "s")
     focus(dock)
     key("Control_L", "s")
-    assert latest() == (3, "beta", "blue", 0), latest()
+    assert latest() == (3, "beta", "blue red green", 0), latest()
     key("Control_L", "Shift_L", "s")
-    assert latest() == (4, "local", "blue", 0), latest()
+    assert latest() == (4, "local", "blue red green", 0), latest()
     focus(history)
     key("End")
     key("e")

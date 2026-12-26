@@ -37,6 +37,21 @@ fn merge<'a>(field: &str, old: &str, current: &'a str, draft: &'a str) -> Result
     Ok(draft)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum EditOutcome {
+    Saved,
+    MergedTags,
+}
+
+// Original tags must survive in order on both sides. A rename, removal or
+// reordering is ambiguous and must not be undone by a stale editor.
+fn additions_only(old: &str, edited: &str) -> bool {
+    let mut remaining = edited.split(' ');
+    old.split(' ')
+        .filter(|t| !t.is_empty())
+        .all(|t| remaining.any(|item| item == t))
+}
+
 impl History {
     pub fn begin_edit(&self, id: i64) -> Result<Snapshot> {
         self.0
@@ -65,7 +80,7 @@ impl History {
             })
     }
 
-    pub fn commit_edit(&self, old: &Snapshot, body: &str, tags: &str) -> Result<()> {
+    pub fn commit_edit(&self, old: &Snapshot, body: &str, tags: &str) -> Result<EditOutcome> {
         ensure!(tags.len() <= 4096, "标签过长");
         let tags = normalize(tags);
         // Acquire the write lock before reading the latest values. Never hold it
@@ -77,13 +92,31 @@ impl History {
             "原记录已替换"
         );
         let body = merge("正文", &old.body, &now.body, body)?;
-        let tags = merge("标签", &old.tags, &now.tags, &tags)?;
+        let combined;
+        let (tags, outcome) = if tags != old.tags
+            && now.tags != old.tags
+            && tags != now.tags
+            && additions_only(&old.tags, &now.tags)
+            && additions_only(&old.tags, &tags)
+        {
+            combined = normalize(&format!("{} {tags}", now.tags));
+            ensure!(
+                combined.len() <= 512,
+                "合并后标签过长，请精简标签或另存为新记录"
+            );
+            (combined.as_str(), EditOutcome::MergedTags)
+        } else {
+            (
+                merge("标签", &old.tags, &now.tags, &tags)?,
+                EditOutcome::Saved,
+            )
+        };
         if body != now.body || tags != now.tags {
             self.save(Some(old.id), body, tags)?;
         }
         self.forget_draft(old)?;
         tx.commit()?;
-        Ok(())
+        Ok(outcome)
     }
 
     pub fn copy_edit(&self, old: &Snapshot, body: &str, tags: &str) -> Result<i64> {
@@ -134,6 +167,54 @@ impl History {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn concurrent_additions_keep_order_and_revoke_only_on_change() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        for base in ["", "工作 资料"] {
+            let id = db.save(None, "initial", base)?;
+            let old = db.begin_edit(id)?;
+            let first = format!("AI {base} 知返");
+            db.commit_edit(&old, "changed", &first)?;
+            db.0.execute("UPDATE clips SET shared=1 WHERE id=?", [id])?;
+            db.commit_edit(&old, "initial", &format!("{base} #AI"))?;
+            assert!(db.begin_edit(id)?.shared);
+            let result = db.commit_edit(&old, "initial", &format!("{base} #知返，设计 AI ai"))?;
+            assert_eq!(result, EditOutcome::MergedTags);
+            let current = db.begin_edit(id)?;
+            assert_eq!(current.tags, normalize(&format!("{first} 设计 ai")));
+            assert_eq!(current.body, "changed");
+            assert!(!current.shared);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_tags_or_overflow_preserve_protected_draft() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        for (first, second) in [
+            ("a".to_string(), "a b c".to_string()),
+            ("a b c".into(), "a renamed".into()),
+            ("b a".into(), "a b c".into()),
+            (
+                format!("a b {}", "x".repeat(300)),
+                format!("a b {}", "y".repeat(300)),
+            ),
+        ] {
+            let id = db.save(None, "before", "a b")?;
+            let mut old = db.begin_edit(id)?;
+            db.checkpoint(false, &mut old, "draft", &second)?;
+            db.save(Some(id), "before", &first)?;
+            let (snapshot, body, tags) = db.load_draft(false)?;
+            assert!(db.commit_edit(&snapshot, &body, &tags).is_err());
+            let current = db.begin_edit(id)?;
+            assert_eq!(current.body, "before");
+            assert_eq!(current.tags, first);
+            assert_eq!(db.load_draft(false)?.2, second);
+            db.forget_draft(&snapshot)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn concurrent_windows() {

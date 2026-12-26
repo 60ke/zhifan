@@ -1511,20 +1511,21 @@ impl Panel {
                 editor.prompt = None;
                 let body = editor.body.read(cx).value();
                 let tags = editor.tags.read(cx).value();
-                let id = if new {
-                    db.copy_edit(&editor.original, &body, &tags)?
+                let (id, message) = if new {
+                    (
+                        db.copy_edit(&editor.original, &body, &tags)?,
+                        "已另存为新记录",
+                    )
                 } else {
-                    db.commit_edit(&editor.original, &body, &tags)?;
-                    editor.original.id()
+                    let message = match db.commit_edit(&editor.original, &body, &tags)? {
+                        zhifan::edit::EditOutcome::Saved => "已保存",
+                        zhifan::edit::EditOutcome::MergedTags => "已保存并合并新增标签",
+                    };
+                    (editor.original.id(), message)
                 };
                 self.editing = None;
                 self.follow_save(id);
-                self.message = if new {
-                    "已另存为新记录"
-                } else {
-                    "已保存"
-                }
-                .into();
+                self.message = message.into();
             }
             Cleanup(value) => {
                 self.pending = Some(db.preview_cleanup(value)?);
