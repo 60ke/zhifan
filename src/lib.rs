@@ -71,6 +71,17 @@ pub fn validate_png_bounds(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn checked_tags(body: &str, tags: &str) -> Result<String> {
+    ensure!(
+        !body.trim().is_empty() && body.len() <= 262144,
+        "内容为空或超过 256 KiB"
+    );
+    ensure!(tags.len() <= 4096, "标签过长");
+    let tags = normalize(tags);
+    ensure!(tags.len() <= 512, "标签过长");
+    Ok(tags)
+}
+
 impl History {
     pub fn open(db: Connection) -> Result<Self> {
         db.execute_batch(
@@ -115,13 +126,7 @@ impl History {
         Ok(())
     }
     pub fn save(&self, id: Option<i64>, body: &str, tags: &str) -> Result<i64> {
-        ensure!(
-            !body.trim().is_empty() && body.len() <= 262144,
-            "内容为空或超过 256 KiB"
-        );
-        ensure!(tags.len() <= 4096, "标签过长");
-        let tags = normalize(tags);
-        ensure!(tags.len() <= 512, "标签过长");
+        let tags = checked_tags(body, tags)?;
         if let Some(id) = id {
             // Sharing authorizes a snapshot. Never silently publish a subsequent edit.
             ensure!(

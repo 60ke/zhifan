@@ -302,9 +302,26 @@ fn open(
     })?;
     Ok(())
 }
-fn archive(import: bool, path: &std::path::Path) -> anyhow::Result<String> {
+#[derive(Clone, Copy, PartialEq)]
+enum ArchiveAction {
+    Import,
+    Export,
+    Verify,
+}
+
+fn archive(action: ArchiveAction, path: &std::path::Path) -> anyhow::Result<String> {
+    if action == ArchiveAction::Verify {
+        let r = zhifan::archive::verify(path)?;
+        return Ok(format!(
+            "校验通过 · 文本 {} 条，图片 {} 张，文件内重复 {} 条，跳过 {} 条",
+            r.added - r.images,
+            r.images,
+            r.duplicates,
+            r.skipped
+        ));
+    }
     let db = History::open(rusqlite::Connection::open(zhifan::path()?)?)?;
-    if import {
+    if action == ArchiveAction::Import {
         Ok(db.import_archive(path)?.to_string())
     } else {
         Ok(format!("已导出 {} 条", db.export_archive(path)?))
@@ -312,19 +329,22 @@ fn archive(import: bool, path: &std::path::Path) -> anyhow::Result<String> {
 }
 
 fn main() -> anyhow::Result<()> {
-    if let Some(mode @ ("--import" | "--export")) = std::env::args_os()
+    if let Some(action) = std::env::args_os()
         .nth(1)
         .as_deref()
         .and_then(|s| s.to_str())
+        .and_then(|s| match s {
+            "--verify" => Some(ArchiveAction::Verify),
+            "--export" => Some(ArchiveAction::Export),
+            "--import" => Some(ArchiveAction::Import),
+            _ => None,
+        })
     {
         let Some(path) = std::env::args_os().nth(2) else {
             anyhow::bail!("请提供 JSON 文件路径")
         };
         anyhow::ensure!(std::env::args_os().len() == 3, "只支持一个文件路径");
-        println!(
-            "{}",
-            archive(mode == "--import", std::path::Path::new(&path))?
-        );
+        println!("{}", archive(action, std::path::Path::new(&path))?);
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {

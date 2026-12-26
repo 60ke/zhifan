@@ -47,7 +47,7 @@ enum Command {
     Share(i64, bool),
     Grant(Term),
     Mcp(bool),
-    Archive(bool),
+    Archive(ArchiveAction),
     Cleanup(&'static str),
     ConfirmCleanup,
     CancelCleanup,
@@ -1238,19 +1238,26 @@ impl Panel {
         model.update(cx, |_, cx| cx.notify());
         Ok(())
     }
-    fn choose_archive(&mut self, import: bool, cx: &mut Context<Self>) {
+    fn choose_archive(&mut self, action: ArchiveAction, cx: &mut Context<Self>) {
         if self.archiving {
             return;
         }
-        let input = import.then(|| {
+        let input = (action != ArchiveAction::Export).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("导入 JSON 备份".into()),
+                prompt: Some(
+                    if action == ArchiveAction::Verify {
+                        "校验 JSON 备份"
+                    } else {
+                        "导入 JSON 备份"
+                    }
+                    .into(),
+                ),
             })
         });
-        let output = (!import).then(|| {
+        let output = (action == ArchiveAction::Export).then(|| {
             let home = directories::BaseDirs::new()
                 .map(|d| d.home_dir().to_owned())
                 .unwrap_or_default();
@@ -1273,14 +1280,14 @@ impl Panel {
                     p.message = "正在处理备份…".into();
                     cx.notify()
                 })?;
-                cx.background_spawn(async move { archive(import, &path) })
+                cx.background_spawn(async move { archive(action, &path) })
                     .await
             }
             .await;
             let _ = weak.update(cx, |p, cx| {
                 p.archiving = false;
                 p.message = result.unwrap_or_else(|e| format!("备份操作失败 · {e}"));
-                if import {
+                if action == ArchiveAction::Import {
                     p.model.update(cx, |_, cx| cx.notify());
                 }
                 cx.notify();
@@ -1342,8 +1349,8 @@ impl Panel {
         }
         if matches!(a, Locate(_) | ReturnResults) {
             self.navigate(a, w, cx);
-        } else if let Command::Archive(import) = a {
-            self.choose_archive(import, cx)
+        } else if let Command::Archive(action) = a {
+            self.choose_archive(action, cx)
         } else if matches!(a, Edit(..) | Recover) {
             let db = &self.model.read(cx).db;
             let result = if let Edit(id, _) = a {

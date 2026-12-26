@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 }
             )
         )
+    assert "文本 1 条，图片 1 张" in run("--verify", source)
+    assert not data.exists(), "verification created application data"
     assert "新增 2" in run("--import", source)
     assert "重复 2" in run("--import", source)
     mac = root / "mac.json"
@@ -82,6 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
             }
         )
     )
+    assert "跳过 2" in run("--verify", mac)
     assert "跳过 2" in run("--import", mac)
     with sqlite3.connect(data / "zhifan/history.db") as db:
         assert db.execute(
@@ -99,6 +102,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"shared" not in contents and b"mcp" not in contents
     run("--export", archive, False)
     assert archive.read_bytes() == contents
+    before = (data / "zhifan/history.db").read_bytes()
+    assert "文本 2 条，图片 1 张" in run("--verify", archive)
+    copies = json.loads(contents)
+    photo = next(item for item in copies["items"] if item["payloads"])
+    copies["items"].append(dict(photo))
+    duplicate = root / "duplicate.json"
+    duplicate.write_text(json.dumps(copies))
+    assert "文件内重复 1 条" in run("--verify", duplicate)
+    copies["items"][-1]["payloads"] = {"image/png": base64.b64encode(png[:-10]).decode()}
+    duplicate.write_text(json.dumps(copies))
+    run("--verify", duplicate, False)
+    assert (data / "zhifan/history.db").read_bytes() == before
+    assert archive.read_bytes() == contents
     data = root / "restored"
     assert "新增 3" in run("--import", archive)
     assert "重复 3" in run("--import", archive)
@@ -114,6 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
             }
         )
     )
+    run("--verify", bad, False)
     run("--import", bad, False)
     with sqlite3.connect(data / "zhifan/history.db") as db:
         assert db.execute("select count(*),sum(shared) from clips").fetchone() == (3, 0)
@@ -125,3 +142,22 @@ with tempfile.TemporaryDirectory() as tmp:
     print(
         "Archive migration, round trip, no overwrite, deduplication, rollback and permissions OK"
     )
+    # Invalid stored images must not produce a seemingly successful backup.
+    with sqlite3.connect(data / "zhifan/history.db") as db:
+        db.execute("UPDATE images SET png=?", (png[:-10],))
+    invalid = root / "invalid-export.json"
+    run("--export", invalid, False)
+    assert not invalid.exists()
+
+    data = root / "long-id"
+    source.write_text(json.dumps({"format": "pasto-linux-1", "items": [
+        {"id": "x" * 128, "createdAt": 700, "plainText": "migrated"}
+    ]}))
+    assert "新增 1" in run("--import", source)
+    migrated = root / "migrated.json"
+    run("--export", migrated)
+    assert "文本 1 条" in run("--verify", migrated)
+    data = root / "long-id-restored"
+    assert "新增 1" in run("--import", migrated)
+    assert "重复 1" in run("--import", source)
+    print("Read-only validation, nested duplicate corruption, failed export and long IDs OK")
