@@ -9,6 +9,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
 };
 use selection::{Action as Bulk, Mode, Selection};
+pub(crate) use settings::bind_settings_keys;
 use zhifan::batch::Change;
 use zhifan::{
     Clip,
@@ -16,7 +17,7 @@ use zhifan::{
     sharing::{Review, Term},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Command {
     Manage(Bulk),
     Pick(picker::Action),
@@ -106,6 +107,7 @@ pub struct Panel {
     span: f32,
     settings: bool,
     section: settings::Tab,
+    navigation: settings::Navigation,
     search: Entity<InputState>,
     tags: Entity<InputState>,
     editing: Option<Editor>,
@@ -271,6 +273,7 @@ impl Panel {
             span: 0.,
             settings: false,
             section: settings::Tab::Appearance,
+            navigation: settings::Navigation::default(),
             search,
             tags,
             editing: None,
@@ -559,9 +562,12 @@ impl Panel {
                 Ok(false) => return self.hide(w),
                 Err(_) => return,
             }
+            if self.settings || self.editing.is_some() {
+                d.cancel();
+            }
             let armed = d.armed();
             self.resume(w, cx);
-            if armed && self.editing.is_none() && !self.settings {
+            if armed {
                 self.focus.focus(w);
                 self.message =
                     if self.model.read(cx).db.setting("paste").as_deref() == Some("on") {
@@ -1003,8 +1009,12 @@ impl Panel {
                 return Ok(());
             }
             Settings => {
+                self.navigation = settings::Navigation::default();
                 #[cfg(target_os = "linux")]
                 {
+                    if let Some(d) = &mut self.desktop {
+                        d.cancel();
+                    }
                     self.sway_target = None;
                 }
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1148,6 +1158,9 @@ impl Panel {
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
         if self.selection.mode == Mode::Saving {
             return;
+        }
+        if self.settings {
+            self.navigation.reset(a);
         }
         if let Pick(action) = a {
             self.pick(action, w, cx);
@@ -1390,7 +1403,11 @@ impl Render for Panel {
                     }
                     return;
                 }
-                if !p.focus.is_focused(w) || p.settings || p.editing.is_some() {
+                if p.settings {
+                    p.settings_key(e, w, cx);
+                    return;
+                }
+                if !p.focus.is_focused(w) || p.editing.is_some() {
                     return;
                 }
                 if key == "l"
@@ -1419,6 +1436,18 @@ impl Render for Panel {
                     return;
                 }
                 let mods = &e.keystroke.modifiers;
+                if (mods.control || mods.platform)
+                    && !mods.alt
+                    && !mods.shift
+                    && !e.is_held
+                    && p.selection.mode == Mode::Off
+                    && (key == "," || (key == "h" && mods.control && !p.history))
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.trigger(if key == "," { Settings } else { ShowHistory }, w, cx);
+                    return;
+                }
                 if p.history
                     && p.selection.mode != Mode::Confirm
                     && p.selection.mode != Mode::Tags
@@ -1435,7 +1464,10 @@ impl Render for Panel {
                     return;
                 }
                 if p.selection.mode == Mode::Picking
-                    && !matches!(key, "up" | "down" | "left" | "right" | "home" | "end")
+                    && !matches!(
+                        key,
+                        "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
+                    )
                 {
                     if !e.is_held
                         && let Some(action) = p.select_key(key, mods.shift)
@@ -1482,7 +1514,10 @@ impl Render for Panel {
                     return;
                 }
                 if p.location_missing
-                    && !matches!(key, "left" | "right" | "up" | "down" | "home" | "end")
+                    && !matches!(
+                        key,
+                        "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                    )
                 {
                     return;
                 }
@@ -1490,6 +1525,14 @@ impl Render for Panel {
                     let action = match key {
                         "left" | "up" => Jump(p.selected.saturating_sub(1)),
                         "right" | "down" => Jump(p.selected + 1),
+                        "pageup" | "pagedown" => {
+                            let page = ((p.span / p.step) as usize).max(1);
+                            Jump(if key == "pageup" {
+                                p.selected.saturating_sub(page)
+                            } else {
+                                p.selected.saturating_add(page)
+                            })
+                        }
                         "space" => Preview(id),
                         "end" => Jump(p.ids.len() - 1),
                         "home" => Jump(0),
@@ -1638,7 +1681,8 @@ impl Render for Panel {
                 edge,
                 surface,
             };
-            return root.child(self.settings_view(btn, palette, msg, w, cx));
+            return settings::keyboard(root, cx)
+                .child(self.settings_view(btn, palette, msg, w, cx));
         }
         if let Some(editor) = &self.editing {
             let actions = match editor.prompt {

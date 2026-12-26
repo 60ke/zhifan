@@ -26,6 +26,19 @@ def check(path):
     def clip():
         return subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], timeout=3)
 
+    def copy_result():
+        # Use a distinct marker, even if the previous test copied the same text.
+        # Wait for the X selection owner to change, without sending a second Enter.
+        marker = b"before filtered copy"
+        subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=marker,
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert clip() == marker
+        key("Return")
+        deadline = time.monotonic() + 3
+        while (result := clip()) == marker and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert result == b"one", result
+
     time.sleep(1.8)
     history = next(w for w in d.screen().root.query_tree().children
                    if w.get_geometry().width == 1200)
@@ -48,8 +61,7 @@ def check(path):
     key("Escape")
     choose("ux")
     assert clip() == b"three"
-    key("Return")
-    assert clip() == b"one", clip()
+    copy_result()
     print("Click outside cancels, pre-existing phrase and selected tag filter together")
     key("slash")
     key("Control_L", "a")
@@ -83,8 +95,7 @@ def check(path):
         key(char)
     key("Escape")
     choose("ux")
-    key("Return")
-    assert clip() == b"one", clip()
+    copy_result()
     print("Dock applies tags without dropping the phrase")
 
 

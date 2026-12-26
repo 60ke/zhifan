@@ -174,6 +174,11 @@ zhifan --import "$HOME/pasto-export.json"
 | Ctrl+Alt+V | X11 全局唤醒或收起，需应用正在运行且快捷键未被占用 |
 | / 或 Ctrl+F | 列表中聚焦搜索框 |
 | 方向键、Home、End | 移动选择、最新、最早 |
+| Page Up、Page Down | 按当前窗口能完整显示的卡片数或行数翻页，支持多选模式 |
+| Ctrl+H | 从快捷面板打开全部历史，带入当前搜索词 |
+| Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
+| Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
+| Ctrl+Tab、Ctrl+Shift+Tab | 在紧凑设置中切换外观、记录、数据、共享四个分页 |
 | Space | 预览全文或图片，再按返回 |
 | L | 将当前筛选结果定位到完整历史，按 Esc 返回 |
 | E、T | 编辑正文、编辑标签 |
@@ -181,6 +186,8 @@ zhifan --import "$HOME/pasto-export.json"
 | Ctrl+S、Ctrl+Shift+S | 编辑器中保存、另存为新记录 |
 | Enter、单击卡片、Alt+数字 | 复制所选项或当前视口对应的卡片 |
 | Esc | 逐级退出预览、编辑或输入，最后收起面板 |
+
+设置中带轮廓的按钮是键盘焦点。清理和撤销共享时，先按 Tab 选择「取消」，再按一次 Tab 可选中确认按钮。直接按回车不会确认，按 Esc 可取消。进入快捷面板的设置会解除本次直接粘贴的目标。退出设置后如需直接粘贴，请回到目标应用重新唤醒知返。
 
 X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启用，再从目标应用按 Ctrl+Alt+V 唤醒，松开组合键后选择内容。知返尝试恢复原窗口焦点，通过 XTEST 发送 Ctrl+V。仅适用于使用此快捷键的应用，不适用于需要 Ctrl+Shift+V 的终端。无法确认焦点或目标已关闭时请手动粘贴。通过普通点击打开的窗口和独立历史窗口只复制。使用 RandR 1.5 时会在唤醒时尝试跟随鼠标所在显示器，窗口管理器可能覆盖指定位置。
 
@@ -209,12 +216,12 @@ python3 tests/archive.py target/debug/zhifan
 xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'ZHIFAN_TEST_DISPLAY="$DISPLAY" python3 tests/x11.py target/debug/zhifan'
 ```
 
-Linux X11 虚拟桌面验证了文本采集、标签、搜索、小型 PNG 回读、快捷键、取消、预览、右侧停靠、文本直接粘贴和目标关闭。在模拟的 D-Bus 托盘宿主验证图标、后台记录、恢复、暂停、重复启动和退出。在无头 Sway 验证原生 Wayland 文本、PNG 后台采集与复制回读、收起和恢复。在嵌套 KWin 6.3.6 验证自动采集与暂停，在嵌套 Mutter 48.7 验证缺少后台协议时停止记录，两者均已验证手动保存文本与 PNG。Sway 验证了模拟激活凭据发送到对应窗口。完整 Plasma 和 GNOME Shell 的焦点策略、macOS、Windows、实际多屏或混合缩放尚未验证。旧版数据仅支持手动导入。
+Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到屏幕外控件、进入设置后取消直接粘贴、文本采集、标签、搜索、小型 PNG 回读、快捷键、取消、预览、右侧停靠、文本直接粘贴和目标关闭。在模拟的 D-Bus 托盘宿主验证图标、后台记录、恢复、暂停、重复启动和退出。在无头 Sway 验证原生 Wayland 文本、PNG 后台采集与复制回读、收起和恢复。在嵌套 KWin 6.3.6 验证自动采集与暂停，在嵌套 Mutter 48.7 验证缺少后台协议时停止记录，两者均已验证手动保存文本与 PNG。Sway 验证了模拟激活凭据发送到对应窗口。完整 Plasma 和 GNOME Shell 的焦点策略、macOS、Windows、实际多屏或混合缩放尚未验证。旧版数据仅支持手动导入。
 
 以下测试还需要 dbus-next、python-xlib、Tk、xclip、wl-clipboard、wtype 和 swaymsg。在专用虚拟桌面中执行，Wayland 测试会切换工作区并写入剪贴板。
 
 ```sh
-# 在隔离的 24 位色深 Xvfb 中
+# 在隔离的 1920×1080、24 位色深 Xvfb 中
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan

@@ -319,6 +319,7 @@ fn main() -> anyhow::Result<()> {
     db.expire_drafts()?;
     Application::new().run(move |cx| {
         gpui_component::init(cx);
+        panel::bind_settings_keys(cx);
         let model = cx.new(|cx| {
             // Linux monitors run only while recording. Database synchronization
             // must still work while paused, independently of the clipboard owner.

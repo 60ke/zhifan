@@ -201,6 +201,17 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(0.25)
         key("Return")
         expect_clip("record 100000")
+        key("Next")
+        time.sleep(0.25)
+        key("Return")
+        width, height = panel.get_geometry().width, panel.get_geometry().height
+        page = int((width - 16) / (max(186, (height - 60) * 1.05) + 10))
+        expect_clip(f"record {100000 - page}")
+        key("Prior")
+        time.sleep(0.25)
+        key("Return")
+        expect_clip("record 100000")
+        print("PageDown/PageUp round trip OK")
         key("slash")
         time.sleep(0.2)
         for c in "needle":

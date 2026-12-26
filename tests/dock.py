@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 
-from Xlib import X, display
+from Xlib import X, XK, display
 from Xlib.ext import xtest
 
 if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
@@ -56,6 +56,17 @@ with tempfile.TemporaryDirectory() as tmp:
             if restart:
                 wait_for(lambda: geometry(panel) == final)
                 break
+            panel.set_input_focus(X.RevertToParent, X.CurrentTime)
+            d.sync()
+            time.sleep(0.3)
+            keys = [d.keysym_to_keycode(XK.string_to_keysym(k)) for k in ("Control_L", "h")]
+            for code in keys:
+                xtest.fake_input(d, X.KeyPress, code)
+            for code in reversed(keys):
+                xtest.fake_input(d, X.KeyRelease, code)
+            d.sync()
+            wait_for(lambda: len(windows()) == 2)
+            print("Ctrl+H opened history OK")
             subprocess.run([sys.argv[1], "--history"], env=env, timeout=5, check=True)
             wait_for(lambda: len(windows()) == 2)
             history = next(w for w in windows() if w.id != panel.id)

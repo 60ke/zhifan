@@ -12,7 +12,7 @@ pub(super) enum Mode {
     Confirm,
     Saving,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Start,
     Cancel,

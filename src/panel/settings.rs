@@ -1,4 +1,156 @@
 use super::*;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+actions!(zhifan_settings, [NextControl, PreviousControl]);
+
+pub(crate) fn bind_settings_keys(cx: &mut App) {
+    // The component root consumes Tab before on_key_down is called.
+    cx.bind_keys([
+        KeyBinding::new("tab", NextControl, Some("ZhifanSettings")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("ZhifanSettings")),
+    ]);
+}
+
+pub(super) fn keyboard(root: Div, cx: &Context<Panel>) -> Div {
+    root.key_context("ZhifanSettings")
+        .on_action(cx.listener(|p, _: &NextControl, _, cx| {
+            p.navigation.advance(false);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|p, _: &PreviousControl, _, cx| {
+            p.navigation.advance(true);
+            cx.notify();
+        }))
+}
+
+struct Control {
+    command: Command,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    fixed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    // Rebuild in display order so hidden platform options are never actionable.
+    controls: RefCell<Vec<Control>>,
+    cursor: Option<Command>,
+    scroll: ScrollHandle,
+}
+
+impl Navigation {
+    pub(super) fn reset(&mut self, action: Command) {
+        self.cursor = None;
+        self.controls.get_mut().clear();
+        if matches!(
+            action,
+            Section(_) | Cleanup(_) | ConfirmCleanup | CancelCleanup | Back
+        ) {
+            self.scroll.set_offset(Point::default());
+        }
+    }
+
+    fn button(&self, button: Div, command: Command, accent: u32) -> Div {
+        let bounds = Rc::new(Cell::new(None));
+        self.controls.borrow_mut().push(Control {
+            command,
+            bounds: bounds.clone(),
+            fixed: matches!(command, Back | Quit | Section(_)),
+        });
+        button
+            .on_children_prepainted(move |children, _, _| {
+                bounds.set(children.into_iter().reduce(|a, b| a.union(&b)));
+            })
+            .when(self.cursor == Some(command), |s| {
+                s.relative().child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_md()
+                        .border_2()
+                        .border_color(rgb(accent)),
+                )
+            })
+    }
+
+    fn advance(&mut self, reverse: bool) {
+        let buttons = self.controls.get_mut();
+        if buttons.is_empty() {
+            return;
+        }
+        let current = buttons.iter().position(|b| Some(b.command) == self.cursor);
+        let next = if reverse {
+            current
+                .unwrap_or(0)
+                .checked_sub(1)
+                .unwrap_or(buttons.len() - 1)
+        } else {
+            current.map_or(0, |n| (n + 1) % buttons.len())
+        };
+        let control = &buttons[next];
+        self.cursor = Some(control.command);
+        if !control.fixed
+            && let Some(bounds) = control.bounds.get()
+        {
+            let view = self.scroll.bounds();
+            let mut offset = self.scroll.offset();
+            let above = view.top() + px(8.) - bounds.top();
+            let below = view.bottom() - px(8.) - bounds.bottom();
+            offset.y += above.max(px(0.)) + below.min(px(0.));
+            self.scroll.set_offset(offset);
+        }
+    }
+
+    fn active(&self) -> Option<Command> {
+        let controls = self.controls.borrow();
+        let control = controls.iter().find(|c| Some(c.command) == self.cursor)?;
+        let bounds = control.bounds.get()?;
+        let view = self.scroll.bounds();
+        // Scrolling away from a focused action must not allow blind activation.
+        (control.fixed || (bounds.top() >= view.top() && bounds.bottom() <= view.bottom()))
+            .then_some(control.command)
+    }
+}
+
+impl Panel {
+    pub(super) fn settings_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = e.keystroke.modifiers;
+        if mods.alt || mods.platform {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "tab" if mods.control => {
+                let tabs = [Tab::Appearance, Tab::Recording, Tab::Storage, Tab::Sharing];
+                let next =
+                    tabs[(self.section as usize + if mods.shift { 3 } else { 1 }) % tabs.len()];
+                if self
+                    .navigation
+                    .controls
+                    .borrow()
+                    .iter()
+                    .any(|b| b.command == Section(next))
+                {
+                    self.trigger(Section(next), w, cx);
+                }
+            }
+            "enter" | "space" if mods == Modifiers::default() && !e.is_held => {
+                if let Some(action) = self.navigation.active() {
+                    self.trigger(action, w, cx);
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tab {
@@ -119,6 +271,9 @@ impl Panel {
             edge,
             surface,
         } = palette;
+        let nav = &self.navigation;
+        nav.controls.borrow_mut().clear();
+        let btn = |label: &str, action| nav.button(btn(label, action), action, accent);
         let m = self.model.read(cx);
         let db = &m.db;
         let size = w.viewport_size();
@@ -207,6 +362,7 @@ impl Panel {
                 div()
                     .id("cleanup")
                     .overflow_y_scroll()
+                    .track_scroll(&nav.scroll)
                     .max_h_full()
                     .w(px(500.))
                     .max_w_full()
@@ -268,7 +424,8 @@ impl Panel {
             .id(("settings", self.section as usize))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&nav.scroll);
         let options = |title: &str, key: &'static str, items: &[(&'static str, &'static str)]| {
             let current = db.setting(key).unwrap_or_else(|| items[0].0.into());
             row()

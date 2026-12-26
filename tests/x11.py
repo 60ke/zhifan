@@ -81,6 +81,19 @@ with tempfile.TemporaryDirectory() as tmp:
         assert panel.get_geometry().width < d.screen().width_in_pixels / 2
         keys("Return")
         assert focus() == target and entry.get() == "Zhifan 知返", (focus(), target, entry.get())
+        summon()
+        keys("Control_L", "comma")
+        keys("Escape")
+        keys("Return")
+        assert focus() == panel.id and entry.get() == "Zhifan 知返", "settings must disarm paste"
+        keys("Control_L", "comma")
+        entry.focus_force()
+        pump()
+        summon()
+        keys("Escape")
+        keys("Return")
+        assert focus() == panel.id and entry.get() == "Zhifan 知返", "summoning settings must not arm paste"
+        print("X11 settings cancel direct paste, including resummon OK")
         second = tk.Toplevel(root)
         temp = tk.Entry(second)
         temp.pack()

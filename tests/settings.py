@@ -25,6 +25,22 @@ def check(path):
         click(panel, 552, 60)
         assert db.execute("SELECT value FROM settings WHERE key='mcp'").fetchone() == ("off",)
         assert rows() == [(1, 1), (2, 1), (3, 0)]
+        key("Escape")
+        key("Control_L", "comma")
+        key("Control_L", "Tab")  # sharing -> appearance
+        key("Control_L", "Shift_L", "Tab")
+        key("Shift_L", "Tab")  # revoke
+        key("Shift_L", "Tab")  # enable
+        key("Return")
+        assert db.execute("SELECT value FROM settings WHERE key='mcp'").fetchone() == ("on",)
+        key("Shift_L", "Tab")
+        key("space")
+        key("Return")  # No implicit confirmation
+        assert rows() == [(1, 1), (2, 1), (3, 0)]
+        key("Tab")
+        key("Return")  # cancel
+        key("Escape")
+        print("Keyboard settings, compact tabs and explicit confirmation OK")
         focus(history)
         click(history, 1138, 24)
         click(history, 668, 557)
@@ -45,6 +61,40 @@ def check(path):
         click(history, 154, 629)
         click(history, 445, 464)
         assert rows() == [(1, 0)], rows()
+        key("Escape")
+        history.configure(width=360, height=300)
+        d.sync()
+        time.sleep(0.5)
+        key("Control_L", "comma")
+        key("Shift_L", "Tab")
+        key("Return")
+        assert db.execute("SELECT value FROM settings WHERE key='length'").fetchone() == ("0.6",)
+        key("Control_L", "Tab")
+        key("Control_L", "Tab")
+        key("Shift_L", "Tab")
+        key("Return")  # clear unfavorited
+        key("Tab")
+        key("Return")  # cancel
+        key("Control_L", "Tab")
+        key("Shift_L", "Tab")
+        key("Shift_L", "Tab")
+        key("Shift_L", "Tab")
+        key("Return")
+        assert db.execute("SELECT value FROM settings WHERE key='mcp'").fetchone() == ("off",)
+        assert rows() == [(1, 0)]
+        print("360x300 tab traversal across appearance, storage and MCP OK")
+        key("Escape")
+        history.configure(width=1024, height=510)
+        d.sync()
+        time.sleep(0.5)
+        db.execute("UPDATE clips SET shared=1 WHERE id=1")
+        key("Control_L", "comma")
+        key("Shift_L", "Tab")  # last action starts below the fold
+        key("Return")
+        key("Shift_L", "Tab")
+        key("Return")
+        assert rows() == [(1, 0)], rows()
+        print("Keyboard scroll to offscreen revoke and explicit confirmation OK")
     print("Compact MCP settings, revoke, cancel, stale cleanup and favorites OK")
 
 

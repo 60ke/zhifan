@@ -3,7 +3,7 @@ use super::*;
 use zhifan::tags::{self, Tag};
 
 const PAGE: usize = 36;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Open,
     Cancel,
