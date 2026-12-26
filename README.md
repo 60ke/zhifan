@@ -32,6 +32,21 @@ cargo run --locked
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。X11 和 Sway 的主面板设置可即时调整位置和尺寸。其他环境或在历史窗口修改设置后可重启应用。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片和共享文本，收藏不受影响。SQLite 可能会保留已释放的文件空间供后续复用。
 
+### Windows 与 macOS 开发版
+
+| 平台 | 快捷键 | 原生打包 |
+| --- | --- | --- |
+| Windows x64 | Ctrl+Alt+V | 在 Visual Studio 的 x64 Developer PowerShell 中运行 `./packaging/windows.ps1`。需要 MSVC、Windows SDK 的 rc.exe 和 fxc.exe。输出为 target 下的 ZIP。 |
+| macOS | ⌥⌘V | 安装完整 Xcode 和 Metal 工具后运行 `./packaging/macos.sh`。输出当前架构的「知返.app」和 ZIP，只有本地临时签名，未公证。 |
+
+开启记录后，每 500 毫秒检查系统剪贴板版本。内容没有变化时不会反复读取大图片。仅处理 GPUI 能识别的文本和 PNG，快速连续复制可能漏记。快捷键注册冲突时，主面板设置中会显示提示。用 Esc 收起面板，关闭最后一个窗口会结束进程。
+
+默认只复制。从其他应用用快捷键唤醒、松开组合键并选中记录后，知返尝试返回原应用。主面板设置可开启直接粘贴。发送 Ctrl+V 或 ⌘V 前复查目标窗口、剪贴板版本和内容，切换窗口、进入设置或无法核实时请手动粘贴。Windows 的权限隔离可能阻止向管理员窗口发送按键。macOS 直接粘贴需要在系统设置的「隐私与安全性 → 辅助功能」中授权，并且目标应用需支持窗口识别。知返不会自动请求授权。
+
+已在 Linux 交叉编译 Windows GNU 调试版并检查图标资源。GPUI 的 Windows 调试版依赖构建目录里的着色器，分发时请在 Windows 上打 release 包。macOS 已对原生模块执行 Apple Silicon 目标的编译检查。两端都尚未在原生桌面实测，打包脚本也需在对应系统上验证。
+
+原生桌面验收可使用两个独立的记事本或文本编辑窗口，分别验证默认只复制、开启后仅粘贴到原窗口、Esc 取消、目标关闭、切换窗口、快捷键冲突和权限拒绝。请用无敏感信息的测试内容。
+
 ### Linux 后台运行
 
 - 同一数据目录只启动一个图形进程。再次运行 `zhifan` 可唤起已有面板，`zhifan --history` 打开或聚焦历史窗口。MCP 进程独立。
@@ -81,7 +96,7 @@ X11 默认只复制。要直接粘贴，请在主面板设置中启用，再从�
 ## 验证范围
 
 ```sh
-cargo fmt --check
+cargo fmt --all --check
 cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings

@@ -35,3 +35,10 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 rustix = { version = "1", features = ["event", "fs"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 xkbcommon = "0.8"
+
+[workspace]
+members = ["crates/native"]
+resolver = "3"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+zhifan-native = { path = "crates/native" }

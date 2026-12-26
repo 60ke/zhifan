@@ -1,0 +1,88 @@
+use global_hotkey::hotkey::Modifiers;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    System::DataExchange::GetClipboardSequenceNumber,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+pub const SHORTCUT: &str = "Ctrl+Alt+V";
+pub const MOD: Modifiers = Modifiers::CONTROL;
+pub fn revision() -> Option<u32> {
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    (seq != 0).then_some(seq)
+}
+#[derive(PartialEq)]
+pub struct Target {
+    window: HWND,
+    pid: u32,
+    thread: u32,
+}
+impl Target {
+    fn identify(window: HWND) -> Option<Self> {
+        let mut pid = 0;
+        unsafe {
+            if window.is_null() || IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+                return None;
+            }
+            let thread = GetWindowThreadProcessId(window, &mut pid);
+            (thread != 0 && pid != 0).then_some(Self {
+                window,
+                pid,
+                thread,
+            })
+        }
+    }
+    fn current() -> Option<Self> {
+        Self::identify(unsafe { GetForegroundWindow() })
+    }
+    pub fn capture(_paste: bool) -> Option<Self> {
+        Self::current().filter(|t| t.pid != std::process::id())
+    }
+    pub fn can_paste(&self) -> bool {
+        true
+    }
+    pub fn restore(&self) -> bool {
+        Self::current().is_some_and(|t| t.pid == std::process::id())
+            && Self::identify(self.window).as_ref() == Some(self)
+            && unsafe { SetForegroundWindow(self.window) != 0 }
+    }
+    pub fn paste(self, seq: u32) -> bool {
+        let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V];
+        if keys
+            .into_iter()
+            .any(|k| unsafe { GetAsyncKeyState(k.into()) } < 0)
+        {
+            return false;
+        }
+        let input = [
+            (VK_CONTROL, 0),
+            (VK_V, 0),
+            (VK_V, KEYEVENTF_KEYUP),
+            (VK_CONTROL, KEYEVENTF_KEYUP),
+        ]
+        .map(|(vk, flags)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+        if revision() != Some(seq) || Self::current() != Some(self) {
+            return false;
+        }
+        let size = std::mem::size_of::<INPUT>() as i32;
+        let sent = unsafe { SendInput(4, input.as_ptr(), size) };
+        // Release any keys we pressed on a partial send.
+        if (1..4).contains(&sent) {
+            let release = &input[if sent == 2 { 2 } else { 3 }..];
+            unsafe {
+                SendInput(release.len() as u32, release.as_ptr(), size);
+            }
+        }
+        sent == 4
+    }
+}

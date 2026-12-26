@@ -34,6 +34,8 @@ enum Command {
 }
 
 pub struct Panel {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    native_target: Option<zhifan_native::Target>,
     model: Entity<Model>,
     history: bool,
     side: bool,
@@ -112,7 +114,16 @@ impl Panel {
             }
         })
         .detach();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        cx.observe_window_activation(w, |p, w, _| {
+            if !w.is_window_active() {
+                p.native_target = None;
+            }
+        })
+        .detach();
         let mut p = Self {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            native_target: None,
             #[cfg(target_os = "linux")]
             sway_target: None,
             #[cfg(target_os = "linux")]
@@ -189,8 +200,36 @@ impl Panel {
             cx.notify();
         }
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn arm_native(
+        &mut self,
+        target: Option<zhifan_native::Target>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.native_target =
+            target.filter(|_| !self.history && !self.settings && self.editing.is_none());
+        if let Some(target) = &self.native_target {
+            self.focus.focus(w);
+            self.message =
+                if self.model.read(cx).db.setting("native_paste").as_deref() != Some("on") {
+                    "回车复制"
+                } else if target.can_paste() {
+                    "回车粘贴"
+                } else {
+                    "未能确认焦点窗口 · 仅复制，请检查辅助功能权限"
+                }
+                .into();
+            cx.notify();
+        }
+    }
     pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.hidden = false;
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            self.native_target = None;
+            cx.activate(true);
+        }
         #[cfg(target_os = "linux")]
         {
             self.sway_target = None;
@@ -332,6 +371,47 @@ impl Panel {
             }
             return;
         }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if let Some(target) = self.native_target.take() {
+            let m = self.model.read(cx);
+            let paste =
+                copy && target.can_paste() && m.db.setting("native_paste").as_deref() == Some("on");
+            let seq = zhifan_native::revision();
+            if !w.is_window_active() || !target.restore() {
+                self.message = if copy {
+                    "已复制，请手动粘贴"
+                } else {
+                    "原窗口不可用"
+                }
+                .into();
+                cx.notify();
+                return;
+            }
+            self.hide(w);
+            self.hidden = true;
+            if paste {
+                let expected = m.last.clone();
+                cx.spawn_in(w, async move |weak, cx| {
+                    Timer::after(Duration::from_millis(100)).await;
+                    let _ = weak.update_in(cx, |p, w, cx| {
+                        if !p.hidden || w.is_window_active() {
+                            return;
+                        }
+                        if expected.is_none()
+                            || seq.is_none()
+                            || seq != zhifan_native::revision()
+                            || read(cx) != expected
+                            || !seq.is_some_and(|seq| target.paste(seq))
+                        {
+                            p.message = "无法确认原窗口、剪贴板或权限，已取消直接粘贴".into();
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
         if !copy {
             self.hide(w)
         }
@@ -464,6 +544,10 @@ impl Panel {
                 #[cfg(target_os = "linux")]
                 {
                     self.sway_target = None;
+                }
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                {
+                    self.native_target = None;
                 }
                 self.settings = true
             }
@@ -834,6 +918,22 @@ impl Render for Panel {
                     ))
                 } else {
                     line().child("快捷键不可用 · 手动复制")
+                });
+            }
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            if !self.history {
+                let enabled = m.db.setting("native_paste").as_deref() == Some("on");
+                page = page.child(if m.shortcut {
+                    line().flex_wrap().child(zhifan_native::SHORTCUT).child(btn(
+                        if enabled {
+                            "关闭直接粘贴"
+                        } else {
+                            "启用直接粘贴"
+                        },
+                        Set("native_paste", if enabled { "off" } else { "on" }),
+                    ))
+                } else {
+                    line().child("快捷键注册失败 · 手动复制")
                 });
             }
             for (title, key, items) in [

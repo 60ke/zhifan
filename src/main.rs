@@ -38,6 +38,10 @@ fn read(cx: &App) -> Option<Content> {
 }
 
 struct Model {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    shortcut: bool,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    revision: Option<u64>,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Watch>,
     windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
@@ -52,6 +56,10 @@ impl Model {
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.status.clear();
         self.last = None;
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            self.revision = None;
+        }
         self.recording = !self.recording;
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -78,6 +86,14 @@ impl Model {
         }
         if !self.recording {
             return;
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let seq = zhifan_native::revision().map(|s| s as u64);
+            if seq.is_some() && seq == self.revision {
+                return;
+            }
+            self.revision = seq;
         }
         self.capture(read(cx), cx);
     }
@@ -127,6 +143,8 @@ enum Launch {
     Panel,
     History,
     Summon,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    Hotkey,
 }
 
 fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyhow::Result<()> {
@@ -134,6 +152,14 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
     #[cfg(target_os = "linux")]
     let target = if mode == Launch::Summon {
         sway::Target::capture()
+    } else {
+        None
+    };
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let mut native = if mode == Launch::Hotkey {
+        zhifan_native::Target::capture(
+            model.read(cx).db.setting("native_paste").as_deref() == Some("on"),
+        )
     } else {
         None
     };
@@ -145,6 +171,10 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
             .update(cx, |_, w, cx| {
                 panel.update(cx, |p, cx| {
                     p.present(&query, w, cx);
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    {
+                        p.arm_native(native.take(), w, cx);
+                    }
                     #[cfg(target_os = "linux")]
                     p.arm_sway(target, w, cx);
                 })
@@ -191,6 +221,8 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
         let panel = cx.new(|cx| panel::Panel::new(model.clone(), history, side, query, w, cx));
         #[cfg(target_os = "linux")]
         panel.update(cx, |p, cx| p.arm_sway(target, w, cx));
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        panel.update(cx, |p, cx| p.arm_native(native, w, cx));
         model.update(cx, |m, _| {
             m.windows[index] = Some((w.window_handle(), panel.downgrade()))
         });
@@ -306,6 +338,10 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             Model {
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                shortcut: false,
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                revision: None,
                 #[cfg(target_os = "linux")]
                 wayland: None,
                 windows: Default::default(),
@@ -320,6 +356,32 @@ fn main() -> anyhow::Result<()> {
                 )),
             }
         });
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        match zhifan_native::install() {
+            Ok((registration, events)) => {
+                model.update(cx, |m, _| m.shortcut = true);
+                let model = model.clone();
+                cx.spawn(async move |cx| {
+                    let _registration = registration;
+                    while events.recv().await.is_ok() {
+                        if cx
+                            .update(|cx| {
+                                if let Err(err) =
+                                    open(model.clone(), Launch::Hotkey, String::new(), cx)
+                                {
+                                    eprintln!("快捷键唤醒失败 · {err}");
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(err) => eprintln!("快捷键注册失败 · {err}"),
+        }
         Theme::change(model.read(cx).mode(), None, cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
