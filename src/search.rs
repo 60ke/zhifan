@@ -402,10 +402,13 @@ impl Matcher {
             "SELECT id, CASE WHEN ?2 THEN body ELSE substr(body,1,300) END,
               tags,favorite,(shared=1 OR share_until>unixepoch()),strftime('%m-%d %H:%M',created,'unixepoch','localtime'),
               EXISTS(SELECT 1 FROM images WHERE images.id=clips.id),
-              CASE WHEN share_until>unixepoch() THEN strftime('%H:%M',share_until,'unixepoch','localtime') END, a.origin
+              CASE WHEN share_until>unixepoch() THEN strftime('%H:%M',share_until,'unixepoch','localtime') END, a.origin,
+              (SELECT stamp FROM clip_changes WHERE clip=clips.id)
              FROM clips JOIN archive_ids a ON a.clip_id=clips.id WHERE id=?1")?;
         let (mut clip, origin) = stmt.query_row((id, self.phrase.is_some()), |r| {
-            Ok((Clip::from_row(r)?, r.get(8)?))
+            let mut card = Clip::from_row(r)?;
+            card.image_stamp = r.get(9)?;
+            Ok((card, r.get(8)?))
         })?;
         if let Some(re) = &self.phrase {
             let offset = re.find(&clip.body).map_or(0, |m| m.start());
@@ -443,6 +446,7 @@ impl Clip {
             shared: r.get(4)?,
             time: r.get(5)?,
             image: r.get(6)?,
+            image_stamp: None,
             expires: r.get(7)?,
         })
     }

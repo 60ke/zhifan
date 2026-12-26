@@ -221,7 +221,7 @@ cargo run --locked
 
 ### 大容量历史记录
 
-列表在后台检索排序后的记录编号，按需读取可见卡片。输入新查询时取消上一轮检索。搜索长文本时，卡片展示命中位置附近的片段，复制与编辑仍使用全文。列表使用最长边 512 像素的缩略图，离开可见区域后释放纹理。滚轮动画期间，只为当前画面和滚动终点都能看到的卡片启动缩略图解码。移出视口、切换预览或收起面板会取消过期请求。普通 PNG 可逐行中止，隔行 PNG 需等整帧解码结束。按 Space 预览原图，复制仍使用原始 PNG。
+列表在后台检索排序后的记录编号，按需读取可见卡片。输入新查询时取消上一轮检索。搜索长文本时，卡片展示命中位置附近的片段，复制与编辑仍使用全文。横向卡片的缩略图最长边为 512 像素，历史列表和侧栏为 128 像素。为方便反向滚动，每个窗口在可见范围前后各保留最多两条已加载的缩略图，不预读屏幕外的图片。再次显示时会核对记录身份、修改版本和缩略图尺寸。收起面板时释放缓存。滚轮动画期间，只为当前画面和滚动终点都能看到的卡片启动缩略图解码。移出视口、切换预览或收起面板会取消过期请求。普通 PNG 可逐行中止，隔行 PNG 需等整帧解码结束。按 Space 预览原图，复制仍使用原始 PNG。
 
 ### 按序号定位
 
@@ -516,6 +516,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py targ
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_history.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/history_dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/thumbnails.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/thumbnail_return.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/type_filter.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/result_position.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/return_identity.py target/debug/zhifan

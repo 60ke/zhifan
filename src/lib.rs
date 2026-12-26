@@ -43,6 +43,8 @@ pub struct Clip {
     pub time: String,
     pub image: bool,
     #[serde(skip)]
+    pub image_stamp: Option<i64>,
+    #[serde(skip)]
     pub expires: Option<String>,
 }
 

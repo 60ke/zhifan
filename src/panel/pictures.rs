@@ -1,4 +1,4 @@
-// Keep decoded pixels for the visible range only. Each panel runs at most one
+// Keep visible thumbnails and at most two neighbours on each side. Each panel runs at most one
 // decode at a time even if the user scrolls past hundreds of large images.
 use super::{Panel, viewer::Viewer};
 use anyhow::Result;
@@ -31,11 +31,34 @@ impl Loading {
     }
 }
 
+const CARD_EDGE: u32 = 512;
+const ROW_EDGE: u32 = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ThumbnailSpec {
+    stamp: Option<i64>,
+    edge: u32,
+}
+
+struct Thumbnail {
+    origin: String,
+    spec: ThumbnailSpec,
+    image: Option<Arc<RenderImage>>,
+}
+
+// Reuse only completed neighbours. Never start speculative decodes.
+pub(super) fn nearby(ids: &[i64], visible: std::ops::Range<usize>) -> &[i64] {
+    if visible.is_empty() {
+        return &[];
+    }
+    &ids[visible.start.saturating_sub(2)..visible.end.saturating_add(2).min(ids.len())]
+}
+
 type FullPhoto = Result<Arc<Photo>, String>;
 
 #[derive(Default)]
 pub(super) struct Pictures {
-    thumbnails: HashMap<i64, Option<Arc<RenderImage>>>,
+    thumbnails: HashMap<i64, Thumbnail>,
     full: Option<(i64, FullPhoto)>,
     pub viewer: Viewer,
     pub list_copy: Option<(i64, gpui::Task<()>)>,
@@ -88,7 +111,7 @@ impl Photo {
 
 impl Pictures {
     pub fn get(&self, id: i64) -> Option<&Arc<RenderImage>> {
-        self.thumbnails.get(&id)?.as_ref()
+        self.thumbnails.get(&id)?.image.as_ref()
     }
 
     pub fn full(&self, id: i64) -> Option<&FullPhoto> {
@@ -103,7 +126,7 @@ impl Pictures {
         if let Some(candidate) = self.candidate.take() {
             cx.drop_image(candidate.thumbnail, None);
         }
-        for image in self.thumbnails.drain().filter_map(|(_, item)| item) {
+        for image in self.thumbnails.drain().filter_map(|(_, item)| item.image) {
             cx.drop_image(image, None);
         }
         if let Some((_, Ok(photo))) = self.full.take() {
@@ -113,22 +136,59 @@ impl Pictures {
         }
     }
 
-    pub fn retain(&mut self, visible: &[i64], window: &mut Window) {
+    pub fn retain(&mut self, visible: &[i64], nearby: &[i64], window: &mut Window) {
         if let Some(job) = &self.loading
             && !job.full
             && !visible.contains(&job.id)
         {
             job.cancel();
         }
-        self.thumbnails.retain(|id, image| {
-            if visible.contains(id) {
+        self.thumbnails.retain(|id, thumb| {
+            if visible.contains(id) || (thumb.image.is_some() && nearby.contains(id)) {
                 return true;
             }
-            if let Some(image) = image.take() {
+            if let Some(image) = thumb.image.take() {
                 retire(window, image);
             }
             false
         });
+    }
+
+    fn forget_thumbnail(&mut self, id: i64, w: &mut Window) {
+        if let Some(job) = &self.loading
+            && !job.full
+            && job.id == id
+        {
+            job.cancel();
+        }
+        if let Some(thumb) = self.thumbnails.remove(&id)
+            && let Some(image) = thumb.image
+        {
+            retire(w, image);
+        }
+    }
+
+    // Validate even when the card is only passing through the viewport.
+    // A cached thumbnail must never mask a replaced image or a text record.
+    pub fn check_card(
+        &mut self,
+        card: &zhifan::Clip,
+        origin: &str,
+        vertical: bool,
+        w: &mut Window,
+    ) -> Option<ThumbnailSpec> {
+        let spec = card.image.then_some(ThumbnailSpec {
+            stamp: card.image_stamp,
+            edge: if vertical { ROW_EDGE } else { CARD_EDGE },
+        });
+        if self
+            .thumbnails
+            .get(&card.id)
+            .is_some_and(|thumb| thumb.origin != origin || Some(thumb.spec) != spec)
+        {
+            self.forget_thumbnail(card.id, w);
+        }
+        spec
     }
 
     pub fn close_preview(&mut self, window: &mut Window) {
@@ -149,11 +209,12 @@ impl Pictures {
         &mut self,
         id: i64,
         origin: &str,
-        full: bool,
+        thumbnail: Option<ThumbnailSpec>,
         path: &Path,
         w: &mut Window,
         cx: &Context<Panel>,
     ) {
+        let full = thumbnail.is_none();
         let cached = if full {
             self.full(id).is_some()
         } else {
@@ -169,6 +230,17 @@ impl Pictures {
         if cached {
             return;
         }
+        let edge = thumbnail.map(|spec| {
+            self.thumbnails.insert(
+                id,
+                Thumbnail {
+                    origin: origin.to_owned(),
+                    spec,
+                    image: None,
+                },
+            );
+            spec.edge
+        });
         let cancelled = Arc::new(AtomicBool::new(false));
         self.loading = Some(Loading {
             id,
@@ -185,7 +257,7 @@ impl Pictures {
                     let history = zhifan::History::reader(&path)?;
                     let bytes = history.card_png(id, &origin)?;
                     drop(history);
-                    let (original, pixels) = decode_while(bytes, full, keep)?;
+                    let (original, pixels) = decode_while(bytes, edge, keep)?;
                     anyhow::ensure!(keep(), "图片请求已取消");
                     Ok::<_, anyhow::Error>(Photo::new(pixels, original))
                 })
@@ -195,6 +267,9 @@ impl Pictures {
                     return;
                 };
                 if job.cancelled.load(Ordering::Relaxed) {
+                    if !full {
+                        p.images.thumbnails.remove(&id);
+                    }
                     cx.notify();
                     return;
                 }
@@ -217,10 +292,8 @@ impl Pictures {
                             }
                         }
                     }
-                } else if p.cards.contains_key(&id) {
-                    p.images
-                        .thumbnails
-                        .insert(id, image.ok().map(|photo| photo.tiles[0].2.clone()));
+                } else if let Some(slot) = p.images.thumbnails.get_mut(&id) {
+                    slot.image = image.ok().map(|photo| photo.tiles[0].2.clone());
                 }
                 cx.notify();
             });
@@ -230,19 +303,21 @@ impl Pictures {
 }
 
 fn decode(bytes: Vec<u8>, full: bool) -> Result<(CheckedPng, image::RgbaImage)> {
-    decode_while(bytes, full, || true)
+    decode_while(bytes, (!full).then_some(CARD_EDGE), || true)
 }
 
 fn decode_while(
     bytes: Vec<u8>,
-    full: bool,
+    edge: Option<u32>,
     keep: impl Fn() -> bool,
 ) -> Result<(CheckedPng, image::RgbaImage)> {
     let (original, mut pixels) = CheckedPng::decode_while(bytes, &keep)?;
     anyhow::ensure!(keep(), "图片请求已取消");
-    if !full && pixels.width().max(pixels.height()) > 512 {
+    if let Some(edge) = edge
+        && pixels.width().max(pixels.height()) > edge
+    {
         pixels = image::DynamicImage::ImageRgba8(pixels)
-            .thumbnail(512, 512)
+            .thumbnail(edge, edge)
             .into_rgba8();
     }
     for pixel in pixels.chunks_exact_mut(4) {
@@ -274,9 +349,7 @@ impl Pictures {
         {
             job.cancel();
         }
-        if let Some(Some(image)) = self.thumbnails.remove(&id) {
-            retire(w, image);
-        }
+        self.forget_thumbnail(id, w);
         if self.full(id).is_some() {
             self.close_preview(w);
         }
@@ -422,6 +495,16 @@ impl Panel {
 mod tests {
     use super::*;
     #[test]
+    fn thumbnail_cache_tracks_only_two_neighbours_on_each_side() {
+        let ids: Vec<_> = (0..100_000).collect();
+        assert_eq!(nearby(&ids, 0..5), &ids[..7]);
+        assert_eq!(nearby(&ids, 45..52), &ids[43..54]);
+        assert_eq!(nearby(&ids, 99995..100000), &ids[99993..]);
+        assert!(nearby(&ids, 5..5).is_empty());
+        assert!(nearby(&[], 0..0).is_empty());
+    }
+
+    #[test]
     fn thumbnails_preserve_aspect_color_and_original() {
         let mut buf = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(1024, 256, image::Rgba([240, 11, 35, 255]))
@@ -430,6 +513,11 @@ mod tests {
         let (original, thumb) = decode(buf.get_ref().clone(), false).unwrap();
         assert_eq!(original.bytes(), buf.get_ref());
         assert_eq!(thumb.as_raw().len(), 512 * 128 * 4);
+        let (row_source, row) =
+            decode_while(buf.get_ref().clone(), Some(ROW_EDGE), || true).unwrap();
+        assert_eq!(row_source.bytes(), buf.get_ref());
+        assert_eq!(row.dimensions(), (128, 32));
+        assert_eq!(row.as_raw().len() * 16, thumb.as_raw().len());
         assert_eq!(&thumb.as_raw()[..4], &[35, 11, 240, 255]);
         assert_eq!(
             decode(buf.into_inner(), true).unwrap().1.as_raw().len(),

@@ -703,7 +703,7 @@ impl Panel {
         self.cancel_submit();
         self.gesture = ScrollGesture::default();
         self.last_frame = None;
-        self.images.retain(&[], w);
+        self.images.retain(&[], &[], w);
         self.images.close_preview(w);
         self.cards.clear();
         if self.searching.is_some() {
@@ -3386,7 +3386,7 @@ impl Render for Panel {
                 .p_2();
             return root.child(bar).child(if *mode == PreviewMode::Image {
                 if let Some(origin) = self.visible_origins.get(id) {
-                    self.images.request(*id, origin, true, &m.db_path, w, cx);
+                    self.images.request(*id, origin, None, &m.db_path, w, cx);
                 }
                 match self.images.full(*id) {
                     Some(Ok(image)) => content.child(self.images.viewer.render(image.clone(), cx)),
@@ -3608,7 +3608,8 @@ impl Render for Panel {
         if !visible.is_empty() || self.searching.is_none() {
             self.visible_origins.retain(|id, _| visible.contains(id));
         }
-        self.images.retain(visible, w);
+        self.images
+            .retain(visible, pictures::nearby(&self.ids, start.min(end)..end), w);
         for (i, &id) in visible.iter().enumerate() {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.cards.entry(id)
                 && let Ok((card, origin)) = self.matcher.card(&m.db, id)
@@ -3616,11 +3617,13 @@ impl Render for Panel {
                 self.visible_origins.insert(id, origin);
                 entry.insert(card);
             }
-            if destination.contains(&(start + i))
-                && self.cards.get(&id).is_some_and(|r| r.image)
+            if let Some(card) = self.cards.get(&id)
                 && let Some(origin) = self.visible_origins.get(&id)
+                && let Some(spec) = self.images.check_card(card, origin, vertical, w)
+                && destination.contains(&(start + i))
             {
-                self.images.request(id, origin, false, &m.db_path, w, cx);
+                self.images
+                    .request(id, origin, Some(spec), &m.db_path, w, cx);
             }
         }
         let position = if self.location_missing {
