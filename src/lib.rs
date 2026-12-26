@@ -189,6 +189,11 @@ impl History {
         deletion::migrate(&db)?;
         Ok(Self(db))
     }
+    /// Compare around one successful operation on this connection. Unlike
+    /// data_version, this counter ignores writes by other connections.
+    pub fn local_changes(&self) -> u64 {
+        self.0.total_changes()
+    }
     pub fn data_version(&self) -> Result<i64> {
         Ok(self
             .0

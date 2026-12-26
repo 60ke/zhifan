@@ -1,7 +1,7 @@
 //! Optional duplicate handling for automatic captures. Explicit saves create new clips.
 use crate::{CheckedPng, History, validate_png};
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 #[derive(Clone, Copy)]
 pub enum Item<'a> {
@@ -112,13 +112,40 @@ impl History {
         self.capture_validated(Item::Png(png.bytes()))
     }
     fn capture_validated(&self, item: Item<'_>) -> Result<i64> {
-        let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
-        let policy = self.setting("repeat");
+        // A keep hit only needs a read snapshot. If a competing writer
+        // prevents upgrading it, release the snapshot and recheck the policy
+        // and match under the normal write lock before changing anything.
+        let mut tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Deferred)?;
+        let id = match self.apply_capture(item) {
+            Err(error)
+                if error
+                    .downcast_ref::<rusqlite::Error>()
+                    .and_then(rusqlite::Error::sqlite_error_code)
+                    == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                tx.rollback()?;
+                tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
+                self.apply_capture(item)?
+            }
+            result => result?,
+        };
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn apply_capture(&self, item: Item<'_>) -> Result<i64> {
+        // A failed read must not silently switch the user's policy to "new".
+        let policy = self
+            .0
+            .query_row("SELECT value FROM settings WHERE key='repeat'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?;
         let id = if matches!(policy.as_deref(), Some("recent" | "keep"))
             && let Some(id) = self.recent_match(item)?
         {
             if policy.as_deref() == Some("recent") {
-                tx.execute(
+                self.0.execute(
                     "UPDATE clips SET created=unixepoch(),ordinal=(
                         SELECT COALESCE(max(ordinal),0)+1 FROM clips WHERE created=unixepoch()
                     ) WHERE id=?",
@@ -136,7 +163,6 @@ impl History {
                 }
             }
         };
-        tx.commit()?;
         Ok(id)
     }
 }
@@ -185,6 +211,35 @@ mod tests {
         assert_eq!(h.shared_query("")?[0].id, text);
         assert_ne!(h.capture(Text("caption"))?, image);
         assert_ne!(h.save(None, "one", "")?, text);
+        Ok(())
+    }
+
+    #[test]
+    fn keep_hit_needs_no_writer_and_miss_rechecks_after_contention() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.db");
+        let h = History::open(Connection::open(&path)?)?;
+        h.set("repeat", "keep")?;
+        let first = h.save(None, "one", "")?;
+        let other = Connection::open(&path)?;
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO clips(body) VALUES('two');")?;
+        let second = other.last_insert_rowid();
+        let before = h.local_changes();
+        h.0.busy_timeout(std::time::Duration::ZERO)?;
+        assert_eq!(h.capture(Text("one"))?, first);
+        assert_eq!(h.local_changes(), before);
+        // A lock upgrade can fail immediately even with a busy timeout.
+        h.0.busy_timeout(std::time::Duration::from_secs(3))?;
+
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            other.execute_batch("COMMIT")
+        });
+        let result = h.capture(Text("two"));
+        writer.join().unwrap()?;
+        assert_eq!(result?, second);
+        assert_eq!(h.local_changes(), before);
+        assert_eq!(h.list("", false)?.len(), 2);
         Ok(())
     }
 

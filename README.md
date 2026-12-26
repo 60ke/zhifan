@@ -68,6 +68,8 @@ cargo run --locked
 
 「保持原位」适合反复复制常用片段、同时希望保留最初记录时间的场景。重复复制不会让 MCP 客户端看到新的记录时间，也不会延长共享期限。
 
+匹配到「保持原位」的记录时，知返通过只读查询核对内容，无需申请数据库写锁。在没有状态提示需要更新时，保留正在进行的搜索和当前列表。若新增记录时遇到其他写入，知返会重新核对策略和最近记录。[X11 测试](tests/keep_refresh.py)在独立桌面上监测历史数据库的打开事件。连续四次命中已有文本时，触发重新打开的次数由四次降到零，前后两条新文本仍分别触发刷新。
+
 - 只检查最新 100 条，不批量合并已有记录。多个副本匹配时，只移动最新的有效副本。文本逐字节比较，空格、换行和大小写都要相同。PNG 比对原始文件字节，画面相同但编码不同的图片仍分别保存。
 - 移动会更新记录时间并重新计算保留天数。记录编号、收藏、标签、图片说明及共享截止时间不变。已共享文本的更新时间会对获授权的 MCP 客户端可见。已超出保留期的未收藏记录不会因重复复制而恢复共享。
 - 手动保存、另存为新记录和导入不使用此规则。手动保存仍可创建独立副本。
@@ -577,6 +579,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/focus_cycle.py 
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/keep_refresh.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/about.py target/debug/zhifan
 # Python 3.11+

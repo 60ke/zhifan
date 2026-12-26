@@ -228,11 +228,14 @@ impl Model {
             return;
         }
         if let Some(content) = &value {
+            let before = self.db.local_changes();
             let capture = match content {
                 Content::Text(body) => self.db.capture(zhifan::capture::Item::Text(body)),
                 Content::Png(image) => self.db.capture_checked_png(image),
             };
             match capture {
+                // Notifying observers would replace both windows' active searches.
+                Ok(_) if self.db.local_changes() == before && self.status.is_empty() => return,
                 Ok(_) => self.status.clear(),
                 Err(e) => {
                     self.status = e.to_string();
