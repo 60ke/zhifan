@@ -210,6 +210,11 @@ impl History {
             .0
             .query_row("SELECT png FROM images WHERE id=?", [id], |r| r.get(0))?)
     }
+    pub fn is_favorite(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row("SELECT favorite FROM clips WHERE id=?", [id], |r| r.get(0))?)
+    }
     /// Set the requested state even if another window changed it since rendering.
     pub fn set_favorite(&self, id: i64, on: bool) -> Result<()> {
         let found = self

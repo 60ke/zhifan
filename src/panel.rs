@@ -201,6 +201,7 @@ pub struct Panel {
     starred: bool,
     filter: Kind,
     preview: Option<(i64, reader::Reader, bool)>,
+    preview_favorite: Option<bool>,
     span: f64,
     list_height: Option<Pixels>,
     settings: bool,
@@ -392,6 +393,7 @@ impl Panel {
             starred: view.criteria.favorites,
             filter: view.criteria.filter,
             preview: None,
+            preview_favorite: None,
             span: 0.,
             list_height: None,
             settings: false,
@@ -1055,6 +1057,9 @@ impl Panel {
                     return;
                 };
                 p.cards.clear();
+                if let Some((id, _, _)) = &p.preview {
+                    p.preview_favorite = p.model.read(cx).db.is_favorite(*id).ok();
+                }
                 match result {
                     Ok((ids, matcher)) => {
                         p.matcher = matcher;
@@ -1224,6 +1229,12 @@ impl Panel {
             }
             Favorite(id, on) => {
                 db.set_favorite(id, on)?;
+                if self.preview.as_ref().is_some_and(|v| v.0 == id) {
+                    self.preview_favorite = Some(on);
+                }
+                if let Some(card) = self.cards.get_mut(&id) {
+                    card.favorite = on;
+                }
                 self.message = if on { "已收藏" } else { "已取消收藏" }.into();
                 // A second keystroke can precede the asynchronous search refresh.
                 // Remove the row now, keeping the adjacent card under the cursor.
@@ -1440,6 +1451,7 @@ impl Panel {
                 self.last_frame = None;
                 self.images.close_preview(w);
                 self.images.viewer = viewer::Viewer::default();
+                self.preview_favorite = db.is_favorite(id).ok();
                 self.preview = Some((id, reader, image));
                 self.message.clear();
                 return Ok(());
@@ -2479,7 +2491,16 @@ impl Render for Panel {
             }
             bar = bar
                 .child(btn("编辑", Edit(*id, false)))
-                .child(btn("标签", Edit(*id, true)))
+                .child(btn("标签", Edit(*id, true)));
+            if let Some(favorite) = self.preview_favorite {
+                bar = bar.child(
+                    btn(if favorite { "★" } else { "☆" }, Favorite(*id, !favorite))
+                        .w(px(32.))
+                        .text_center()
+                        .text_color(rgb(if favorite { accent } else { muted })),
+                );
+            }
+            bar = bar
                 .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
             if *image {

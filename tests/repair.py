@@ -62,12 +62,12 @@ async def check(root):
         focus(history)
         key("space")
         await asyncio.sleep(0.45)
-        click(history, 446, 22)
+        click(history, 482, 22)
         await asyncio.sleep(1.3)
         key("Return")
         key("Escape")
         assert row() == ("edited", "new", 1, png[:33])
-        click(history, 446, 22)
+        click(history, 482, 22)
         await asyncio.sleep(1.3)
         click(history, 102, 22)
         await asyncio.sleep(0.9)
@@ -77,6 +77,10 @@ async def check(root):
             ["xclip", "-selection", "clipboard", "-t", "image/png", "-out"], timeout=3
         ) == png
         print("PNG preview, no implicit confirmation, cancel, restore and exact copy OK")
+        click(history, 180, 22)  # Favorite in image preview
+        assert row() == ("edited", "new", 0, png)
+        click(history, 180, 22)
+        assert row() == ("edited", "new", 1, png)
         click(history, 142, 22)  # Tags in image preview
         replace("photo")
         key("Control_L", "s")

@@ -2,7 +2,7 @@
 import sqlite3
 import time
 
-from batch import d, key, run
+from batch import click, d, key, run
 from edit import focus, replace
 from reader import expect
 
@@ -23,6 +23,23 @@ def check(path):
         focus(windows[width])
         key("Home")
         key("Control_L", "c")
+        expect("three")
+        key("space")
+        click(windows[width], 320, 22)
+        assert favorites() == [3], favorites()
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE clips SET favorite=0 WHERE id=3")
+        time.sleep(1.6)
+        click(windows[width], 320, 22)  # refresh reflected the external removal
+        assert favorites() == [3], favorites()
+        key("Alt_L", "Right")
+        click(windows[width], 320, 22)
+        assert favorites() == [2, 3], favorites()
+        key("Shift_L", "f")
+        key("Alt_L", "Left")
+        click(windows[width], 320, 22)
+        assert favorites() == [], favorites()
+        key("Escape")
         expect("three")
         key("f")
         key("f")  # an explicit add cannot accidentally unstar
