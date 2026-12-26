@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use gpui::{Context, Task};
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
-    hash::{BuildHasher, RandomState},
+    hash::RandomState,
     os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
@@ -65,7 +65,7 @@ impl Watch {
                     return;
                 }
                 m.recording = Session::Paused;
-                m.last = None;
+                m.dedup = Default::default();
                 m.status = "X11 后台读取不可用 · 可手动保存".into();
                 cx.notify();
             });
@@ -103,10 +103,7 @@ impl Baseline {
         if !initial && self.fingerprint.is_none() {
             return false;
         }
-        let fingerprint = match content {
-            Content::Text(text) => self.key.hash_one((0u8, text.as_bytes())),
-            Content::Png(png) => self.key.hash_one((1u8, png.bytes())),
-        };
+        let fingerprint = content.fingerprint(&self.key);
         if !initial && self.fingerprint != Some(fingerprint) {
             self.fingerprint = None;
             return false;

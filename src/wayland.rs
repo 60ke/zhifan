@@ -79,7 +79,7 @@ pub fn start(recording: Session, cx: &mut Context<Model>) -> Result<Watch> {
                 return;
             }
             m.recording = Session::Paused;
-            m.last = None;
+            m.dedup = Default::default();
             m.status = "后台读取不可用 · 可手动保存".into();
             cx.notify();
         });

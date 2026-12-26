@@ -20,7 +20,11 @@ mod wayland;
 mod x11_capture;
 use gpui::*;
 use gpui_component::{Root, Theme, ThemeMode};
-use std::{sync::Arc, time::Duration};
+use std::{
+    hash::{BuildHasher, RandomState},
+    sync::Arc,
+    time::Duration,
+};
 use zhifan::History;
 
 #[derive(PartialEq, Clone)]
@@ -28,7 +32,28 @@ enum Content {
     Text(String),
     Png(Arc<zhifan::CheckedPng>),
 }
+// A deduplication hint only. Direct paste must compare the actual bytes.
+#[derive(Default)]
+struct Dedup {
+    key: RandomState,
+    last: Option<u64>,
+}
+
+impl Dedup {
+    fn changed(&mut self, value: Option<&Content>) -> bool {
+        let next = value.map(|item| item.fingerprint(&self.key));
+        std::mem::replace(&mut self.last, next) != next
+    }
+}
+
 impl Content {
+    fn fingerprint(&self, key: &RandomState) -> u64 {
+        match self {
+            Self::Text(text) => key.hash_one((0u8, text.as_bytes())),
+            Self::Png(image) => key.hash_one((1u8, image.bytes())),
+        }
+    }
+
     fn png(bytes: Vec<u8>) -> anyhow::Result<Self> {
         Ok(Self::Png(Arc::new(zhifan::CheckedPng::new(bytes)?)))
     }
@@ -71,7 +96,7 @@ struct Model {
     version: Option<i64>,
     day: chrono::NaiveDate,
     recording: Session,
-    last: Option<Content>,
+    dedup: Dedup,
     icon: Arc<Image>,
     status: String,
     check: self_test::State,
@@ -117,7 +142,7 @@ impl Model {
             return;
         }
         self.status.clear();
-        self.last = None;
+        self.dedup = Dedup::default();
         self.recording = next;
         cx.notify();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -155,7 +180,7 @@ impl Model {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         if self.recording.active() {
-            self.last = read(cx);
+            self.dedup.changed(read(cx).as_ref());
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -189,8 +214,17 @@ impl Model {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         self.capture(read(cx), cx);
     }
+    fn remember_copy(&mut self, content: &Content) {
+        if self.recording.active() {
+            self.dedup.changed(Some(content));
+        }
+    }
+
     fn capture(&mut self, value: Option<Content>, cx: &mut Context<Self>) {
-        if self.expire_recording(cx) || !self.recording.active() || self.last == value {
+        if self.expire_recording(cx)
+            || !self.recording.active()
+            || !self.dedup.changed(value.as_ref())
+        {
             return;
         }
         if let Some(content) = &value {
@@ -203,7 +237,7 @@ impl Model {
                 Err(e) => {
                     self.status = e.to_string();
                     self.recording = Session::Paused;
-                    self.last = None;
+                    self.dedup = Dedup::default();
                     #[cfg(target_os = "linux")]
                     {
                         self.wayland = None;
@@ -212,9 +246,6 @@ impl Model {
                 }
             }
             cx.notify()
-        }
-        if self.recording.active() {
-            self.last = value;
         }
     }
     fn theme(&self) -> usize {
@@ -557,7 +588,7 @@ fn main() -> anyhow::Result<()> {
                 day: chrono::Local::now().date_naive(),
                 db,
                 recording: Session::Paused,
-                last: None,
+                dedup: Dedup::default(),
                 status: String::new(),
                 check: self_test::State::Idle,
                 icon: Arc::new(Image::from_bytes(
@@ -652,4 +683,31 @@ fn main() -> anyhow::Result<()> {
         wayland::activate(&model, startup, cx);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Content, Dedup};
+    #[test]
+    fn dedup_does_not_retain_the_clipboard_image() {
+        let mut dedup = Dedup::default();
+        let image = Arc::new(
+            zhifan::CheckedPng::new(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")).to_vec())
+                .unwrap(),
+        );
+        let weak = Arc::downgrade(&image);
+        let png = Content::Png(image);
+        assert!(dedup.changed(Some(&png)));
+        assert!(!dedup.changed(Some(&png)));
+        drop(png);
+        assert!(weak.upgrade().is_none());
+        let same =
+            Content::png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")).to_vec()).unwrap();
+        assert!(!dedup.changed(Some(&same)));
+        let text = Content::Text("知返".into());
+        assert!(dedup.changed(Some(&text)));
+        assert!(!dedup.changed(Some(&text)));
+        assert!(dedup.changed(None));
+        assert!(dedup.changed(Some(&text)));
+    }
 }

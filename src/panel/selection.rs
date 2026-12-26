@@ -332,7 +332,7 @@ impl Panel {
                 let text = merge.output.to_string();
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                 self.model
-                    .update(cx, |m, _| m.last = Some(super::Content::Text(text)));
+                    .update(cx, |m, _| m.remember_copy(&super::Content::Text(text)));
                 self.message = format!("已合并复制 {} 条", self.selection.ids.len());
                 self.selection.reset();
             }

@@ -42,7 +42,7 @@ enum ListMenu {
 
 enum Dismissal {
     Cancel,
-    Copied,
+    Copied(Content),
     #[cfg(target_os = "linux")]
     X11Paste(crate::output::Selection),
 }
@@ -1028,7 +1028,7 @@ impl Panel {
                 return;
             }
             self.suspend(w);
-            if paste && let Some(expected) = self.model.read(cx).last.clone() {
+            if paste && let Dismissal::Copied(expected) = action {
                 let ticket = self.pending_paste.begin(started);
                 cx.spawn_in(w, async move |weak, cx| {
                     Timer::after(Duration::from_millis(85)).await;
@@ -1068,9 +1068,8 @@ impl Panel {
                 }
                 return;
             }
-            let expected = m.last.clone();
             self.hide(w);
-            if paste {
+            if paste && let Dismissal::Copied(expected) = action {
                 let ticket = self.pending_paste.begin(started);
                 cx.spawn_in(w, async move |weak, cx| {
                     Timer::after(Duration::from_millis(100)).await;
@@ -1080,10 +1079,9 @@ impl Panel {
                         }
                         if !ticket.valid()
                             || p.model.read(cx).db.setting("native_paste").as_deref() != Some("on")
-                            || expected.is_none()
                             || seq.is_none()
                             || seq != zhifan_native::revision()
-                            || read(cx) != expected
+                            || read(cx).as_ref() != Some(&expected)
                             || !seq.is_some_and(|seq| target.paste(seq, || ticket.valid()))
                         {
                             p.message = "无法确认原窗口、剪贴板或权限，已取消直接粘贴".into();
@@ -1727,7 +1725,9 @@ impl Panel {
                 && self.desktop.as_ref().is_some_and(|d| d.armed())
                 && m.db.setting("paste").as_deref() == Some("on")
             {
-                return Ok(Dismissal::X11Paste(m.output.write_x11(&content)?));
+                let selection = m.output.write_x11(&content)?;
+                m.remember_copy(&content);
+                return Ok(Dismissal::X11Paste(selection));
             }
             match &content {
                 Content::Png(image) => m.output.write(image.bytes(), cx)?,
@@ -1735,9 +1735,9 @@ impl Panel {
                     cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
                 }
             }
-            Ok(Dismissal::Copied)
+            m.remember_copy(&content);
+            Ok(Dismissal::Copied(content))
         })?;
-        self.model.update(cx, |m, _| m.last = Some(content));
         self.message = "已复制".into();
         if dismiss {
             self.preview = None;
@@ -2050,11 +2050,7 @@ impl Panel {
                 let id = content.save(db)?;
                 self.follow_save(id, cx);
                 self.message = "已存到本地".into();
-                model.update(cx, |m, _| {
-                    if m.recording.active() {
-                        m.last = Some(content);
-                    }
-                });
+                model.update(cx, |m, _| m.remember_copy(&content));
             }
             Record(action) => model.update(cx, |m, cx| m.set_recording(action, cx)),
             SwitchWindow | Settings => {
@@ -2137,7 +2133,7 @@ impl Panel {
                         } else {
                             let text = selected.to_owned();
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                            model.update(cx, |m, _| m.last = Some(Content::Text(text)));
+                            model.update(cx, |m, _| m.remember_copy(&Content::Text(text)));
                             self.message = "已复制选区".into();
                         }
                     } else {
