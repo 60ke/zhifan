@@ -127,6 +127,19 @@ async def exercise(bus, watcher, path):
     assert not panel()["visible"]
     await choose("打开知返")
     assert panel()["visible"] and panel()["rect"] == rect, panel()["rect"]
+    await key("Escape")
+    assert not panel()["visible"]
+    with sqlite3.connect(path) as db:
+        db.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                       [("edge", "右侧"), ("length", "0.6")])
+    await asyncio.sleep(1.2)
+    assert not panel()["visible"]
+    await choose("打开知返")
+    docked = panel()["rect"]
+    assert panel()["visible"]
+    assert docked["width"] == round(max(360, output["width"] * 0.29)), docked
+    assert docked["height"] == round(max(300, (output["height"] - 40) * 0.6)), docked
+    assert docked["x"] + docked["width"] == output["x"] + output["width"], docked
     await choose("退出知返")
     print(
         "Wayland background text, PNG, primary exclusion, pause, resume and copy-back OK"

@@ -10,7 +10,7 @@ Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原�
 
 ![Linux X11 实测](design/runtime.png)
 
-[全部历史](design/runtime-history.png) · [多选整理](design/runtime-selection.png) · [浮岛实测](design/runtime-island.png) · [夜航实测](design/runtime-night.png) · [右侧栏实测](design/runtime-side.png)
+[全部历史](design/runtime-history.png) · [多选整理](design/runtime-selection.png) · [浮岛实测](design/runtime-island.png) · [夜航实测](design/runtime-night.png) · [右侧栏实测](design/runtime-side.png) · [双窗口停靠设置](design/runtime-dock.png)
 
 ### 三款主题设计目标
 
@@ -31,7 +31,8 @@ cargo run --locked
 - 自动记录会检查来源应用提供的隐私标记。X11 和 Wayland 识别部分 KDE、KeePassXC 标记，macOS 检查隐藏、临时及自动生成等粘贴板类型，Windows 检查禁止监控及禁止进入历史的格式。来源应用可能不提供标记，剪贴板也可能在读取期间变化。X11 无法取得格式列表时会跳过本次采集。「手动保存」是主动操作，暂停时仍可用，也不会过滤上述标记。
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
 - 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。在界面输入 `#设计 #客户 登录页`，查找同时有两个标签、正文或标签包含「登录页」的记录。开头最多识别 16 个标签，其余内容作为连续关键词。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
-- 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。X11 和 Sway 的主面板设置可即时调整位置和尺寸。其他环境或在历史窗口修改设置后可重启应用。
+- 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。在面板或历史窗口中打开设置，都可以调整浮动面板。厚度可选 22%、29%（默认）和 35%，沿边长度可选 60%、80% 和 100%（默认）。缩短后沿屏幕边缘居中，小屏幕会限制最小尺寸以保留操作区。
+- X11 和 Sway 支持即时停靠。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片和共享文本，收藏不受影响。SQLite 可能会保留已释放的文件空间供后续复用。
 
 ### 批量整理
@@ -137,7 +138,8 @@ Linux X11 虚拟桌面验证了文本采集、标签、搜索、小型 PNG 回�
 # 在隔离的 24 位色深 Xvfb 中
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
-# 批量操作测试使用 1920×1080 的隔离桌面
+# 停靠和批量操作测试使用 1920×1080 的隔离桌面
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
@@ -150,6 +152,6 @@ ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/sway_pa
 
 ## English
 
-Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Manual save (Ctrl+Shift+V with the list focused) works while paused. Automatic Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. On X11, use Ctrl+Alt+V to summon the panel. Direct paste via Ctrl+V is opt-in and needs XTEST. On Sway, bind a shortcut to `zhifan --summon` and opt in separately for direct paste. Other Wayland desktops require manual paste. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Edge and size changes may require a restart. Use `zhifan --export NEW_FILE.json` for plaintext backup and `zhifan --import FILE.json` for additive restore or Pasto migration. Sharing grants and settings are never imported.
+Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Manual save (Ctrl+Shift+V with the list focused) works while paused. Automatic Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. On X11, use Ctrl+Alt+V to summon the panel. Direct paste via Ctrl+V is opt-in and needs XTEST. On Sway, bind a shortcut to `zhifan --summon` and opt in separately for direct paste. Other Wayland desktops require manual paste. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Adjust thickness and centered length independently from either window. X11 and Sway support live placement. Other Wayland compositors control absolute positioning. Use `zhifan --export NEW_FILE.json` for plaintext backup and `zhifan --import FILE.json` for additive restore or Pasto migration. Sharing grants and settings are never imported.
 
 Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. Review the full text and tags, then grant access for 15 minutes, one hour or until revoked. Each query checks expiry even when the UI is closed. Previously shared entries remain shared until revoked. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants. Revocation cannot recall copies a client already read. Automatic capture checks known clipboard privacy hints, which may be missing. Manual save bypasses these checks.

@@ -126,3 +126,28 @@ pub fn allows_history() -> bool {
     .iter()
     .any(|name| types.containsObject(&NSString::from_str(name)))
 }
+
+pub fn reposition(
+    window: &impl raw_window_handle::HasWindowHandle,
+    _scale: f32,
+    layout: impl FnOnce(f32, f32) -> [f32; 4],
+) -> Option<()> {
+    use objc2_app_kit::NSView;
+    objc2::MainThreadMarker::new()?;
+    let raw = window.window_handle().ok()?;
+    let raw_window_handle::RawWindowHandle::AppKit(handle) = raw.as_raw() else {
+        return None;
+    };
+    // AppKit handles borrow a live NSView. All AppKit work stays on the main thread.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let panel = view.window()?;
+    let mut frame = panel.screen()?.visibleFrame();
+    let [x, y, w, h] = layout(frame.size.width as f32, frame.size.height as f32);
+    // Cocoa's origin is at bottom left, the shared layout starts at top left.
+    frame.origin.x += f64::from(x);
+    frame.origin.y += frame.size.height - f64::from(y + h);
+    frame.size.width = f64::from(w);
+    frame.size.height = f64::from(h);
+    panel.setFrame_display(frame, true);
+    Some(())
+}

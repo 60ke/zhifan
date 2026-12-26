@@ -138,3 +138,44 @@ pub fn allows_history() -> bool {
         ok
     }
 }
+
+// Use the work area so that the panel never covers the taskbar.
+pub fn reposition(
+    window: &impl raw_window_handle::HasWindowHandle,
+    scale: f32,
+    layout: impl FnOnce(f32, f32) -> [f32; 4],
+) -> Option<()> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    let raw = window.window_handle().ok()?;
+    let raw_window_handle::RawWindowHandle::Win32(handle) = raw.as_raw() else {
+        return None;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    // GPUI owns the valid handle for the duration of this call.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let r = info.rcWork;
+        let [x, y, w, h] = layout(
+            (r.right - r.left) as f32 / scale,
+            (r.bottom - r.top) as f32 / scale,
+        )
+        .map(|v| (v * scale).round() as i32);
+        (SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            r.left + x,
+            r.top + y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        ) != 0)
+            .then_some(())
+    }
+}

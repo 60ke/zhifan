@@ -52,6 +52,7 @@ pub struct Panel {
     model: Entity<Model>,
     history: bool,
     side: bool,
+    realign: bool,
     starred: bool,
     filter: Kind,
     preview: Option<(i64, String, bool)>,
@@ -128,8 +129,26 @@ impl Panel {
             _ => (),
         })
         .detach();
-        cx.observe_in(&model, w, |p, _, w, cx| p.refresh(w, cx))
-            .detach();
+        // Only reconfigure the floating panel, even when settings were changed
+        // from the history window. Ordinary clipboard notifications keep it still.
+        let mut applied = (!history).then(|| dock::Dock::load(&model.read(cx).db));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(initial) = applied.clone() {
+            w.defer(cx, move |w, _| {
+                Self::position_native(w, &initial);
+            });
+        }
+        cx.observe_in(&model, w, move |p, model, w, cx| {
+            if let Some(previous) = &mut applied {
+                let next = dock::Dock::load(&model.read(cx).db);
+                if *previous != next {
+                    p.apply_dock(&next, w, cx);
+                    *previous = next;
+                }
+            }
+            p.refresh(w, cx)
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(w);
         #[cfg(target_os = "linux")]
@@ -176,6 +195,7 @@ impl Panel {
             model,
             history,
             side,
+            realign: false,
             starred: false,
             filter: Kind::All,
             preview: None,
@@ -203,6 +223,11 @@ impl Panel {
             focus,
             message: String::new(),
         };
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &p.desktop {
+            // Correct the platform's initial frame offset on the pointer display.
+            let _ = desktop.reposition(&dock::Dock::load(&p.model.read(cx).db), w.scale_factor());
+        }
         #[cfg(target_os = "linux")]
         if !history && sway::available() {
             cx.spawn_in(w, async move |weak, cx| {
@@ -263,6 +288,39 @@ impl Panel {
                 }
                 .into();
             cx.notify();
+        }
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn position_native(w: &Window, dock: &dock::Dock) -> bool {
+        zhifan_native::reposition(w, w.scale_factor(), |width, height| {
+            dock.layout(width, height, 0.)
+        })
+        .is_some()
+    }
+
+    fn apply_dock(&mut self, dock: &dock::Dock, w: &mut Window, cx: &mut Context<Self>) {
+        self.side = dock.side();
+        self.realign = true;
+        cx.notify();
+        #[cfg(target_os = "linux")]
+        if self
+            .desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.reposition(dock, w.scale_factor()).is_ok())
+            || (sway::available() && (self.hidden || sway::place(dock, false).is_ok()))
+        {
+            return;
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if Self::position_native(w, dock) {
+            return;
+        }
+        // Standard Wayland toplevels can request a size, not absolute positioning.
+        if let Some(display) = w.display(cx).or_else(|| cx.primary_display()) {
+            let bounds = display.bounds().size;
+            let [_, _, width, height] = dock.rect(bounds.width.into(), bounds.height.into());
+            w.resize(size(px(width), px(height)));
+            self.message = "已请求调整尺寸，位置由窗口管理器决定".into();
         }
     }
     pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -636,8 +694,10 @@ impl Panel {
             Mcp(on) => db.set("mcp", if on { "on" } else { "off" })?,
             Set(key, value) => {
                 db.set(key, value)?;
-                Theme::change(model.read(cx).mode(), None, cx);
-                cx.refresh_windows()
+                if key == "theme" {
+                    Theme::change(model.read(cx).mode(), None, cx);
+                    cx.refresh_windows()
+                }
             }
             SaveClipboard => {
                 let content = read(cx).ok_or_else(|| anyhow::anyhow!("请先复制文本或 PNG"))?;
@@ -820,23 +880,6 @@ impl Panel {
             if matches!(a, Command::Copy(_)) {
                 self.preview = None;
                 self.dismiss(w, true, cx)
-            }
-            #[cfg(target_os = "linux")]
-            if matches!(a, Command::Set("edge" | "ratio", _)) && !self.history {
-                let dock = dock::Dock::load(&self.model.read(cx).db);
-                if self
-                    .desktop
-                    .as_ref()
-                    .is_some_and(|d| d.reposition(&dock, w.scale_factor()).is_ok())
-                    || (sway::available() && sway::place(&dock, false).is_ok())
-                {
-                    self.side = dock.side();
-                    self.offset = 0.;
-                    self.target = 0.;
-                    self.selected = 0;
-                } else {
-                    self.message = "重启后应用停靠设置".into();
-                }
             }
         }
     }
@@ -1190,7 +1233,8 @@ impl Render for Panel {
             for (title, key, items) in [
                 ("主题", "theme", &["雾白", "浮岛", "夜航"][..]),
                 ("停靠位置", "edge", &["底部", "顶部", "左侧", "右侧"]),
-                ("面板占比", "ratio", &["0.29", "0.22", "0.35"]),
+                ("面板厚度", "ratio", &["0.29", "0.22", "0.35"]),
+                ("沿边长度", "length", &["1.0", "0.8", "0.6"]),
             ] {
                 let current = m.db.setting(key).unwrap_or_else(|| items[0].into());
                 page = page.child(line().flex_wrap().child(title).children(items.iter().map(
@@ -1200,6 +1244,9 @@ impl Render for Panel {
                                 "0.29" => "29%",
                                 "0.22" => "22%",
                                 "0.35" => "35%",
+                                "1.0" => "100%",
+                                "0.8" => "80%",
+                                "0.6" => "60%",
                                 _ => v,
                             },
                             Set(key, v),
@@ -1291,6 +1338,8 @@ impl Render for Panel {
             width - 16.
         };
         let span = (span - if self.history { 36. } else { 0. }).max(1.);
+        let previous_step = self.step;
+        let previous_span = self.span;
         self.span = span;
         let card_h = if vertical {
             if single_line { 54. } else { 72. }
@@ -1303,6 +1352,15 @@ impl Render for Panel {
             (card_h * 1.05).max(186.) + 10.
         };
         self.extent = (self.ids.len() as f32 * self.step - span).max(0.);
+        if self.realign || self.step != previous_step || self.span != previous_span {
+            self.realign = false;
+            let left = self.selected as f32 * self.step;
+            self.target = (self.target / previous_step * self.step)
+                .clamp((left + self.step - span).max(0.).min(left), left)
+                .min(self.extent);
+            self.offset = self.target;
+            self.last_frame = None;
+        }
         self.target = self.target.clamp(0., self.extent);
         if (self.target - self.offset).abs() > 0.6 {
             let now = std::time::Instant::now();

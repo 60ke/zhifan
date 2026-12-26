@@ -5,7 +5,7 @@ mod platform;
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]
 mod platform;
-pub use platform::{SHORTCUT, Target, allows_history, revision};
+pub use platform::{SHORTCUT, Target, allows_history, reposition, revision};
 
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,

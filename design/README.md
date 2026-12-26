@@ -4,7 +4,7 @@
 
 ## 历史窗口实测
 
-[单行列表](runtime-history.png) · [多选整理](runtime-selection.png) · [MCP 全文确认与限时共享](runtime-share.png)
+[双窗口停靠设置](runtime-dock.png) · [单行列表](runtime-history.png) · [多选整理](runtime-selection.png) · [MCP 全文确认与限时共享](runtime-share.png)
 
 ## 初选
 

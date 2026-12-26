@@ -1,0 +1,85 @@
+"""Change the live panel from the history window on a private Xvfb desktop."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+from Xlib import X, display
+from Xlib.ext import xtest
+
+if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
+    sys.exit("Requires a private Xvfb display")
+d = display.Display()
+assert (d.screen().width_in_pixels, d.screen().height_in_pixels) == (1920, 1080)
+
+
+def geometry(window):
+    g = window.get_geometry()
+    return g.x, g.y, g.width, g.height
+
+
+def windows():
+    return [w for w in d.screen().root.query_tree().children
+            if w.get_attributes().map_state == X.IsViewable and geometry(w)[2] >= 360]
+
+
+def wait_for(condition):
+    for _ in range(80):
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError([geometry(w) for w in windows()])
+
+
+def click(window, x, y):
+    left, top, _, _ = geometry(window)
+    xtest.fake_input(d, X.MotionNotify, x=left+x, y=top+y)
+    d.sync()
+    time.sleep(0.12)
+    xtest.fake_input(d, X.ButtonPress, 1)
+    xtest.fake_input(d, X.ButtonRelease, 1)
+    d.sync()
+    time.sleep(0.3)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = dict(os.environ, XDG_DATA_HOME=tmp)
+    env.pop("WAYLAND_DISPLAY", None)
+    for restart in (False, True):
+        app = subprocess.Popen([sys.argv[1]], env=env)
+        try:
+            wait_for(lambda: len(windows()) == 1)
+            panel, = windows()
+            time.sleep(1)
+            final = (384, 32, 1152, 238)
+            if restart:
+                wait_for(lambda: geometry(panel) == final)
+                break
+            subprocess.run([sys.argv[1], "--history"], env=env, timeout=5, check=True)
+            wait_for(lambda: len(windows()) == 2)
+            history = next(w for w in windows() if w.id != panel.id)
+            history.configure(stack_mode=X.Above)
+            history.set_input_focus(X.RevertToParent, X.CurrentTime)
+            d.sync()
+            time.sleep(0.7)
+            original = geometry(history)
+            click(history, 1138, 24)
+            click(history, 193, 175)  # 60% length
+            click(history, 145, 147)  # 22% thickness
+            for x, expected in [
+                (236, (1498, 240, 422, 624)),
+                (190, (0, 240, 422, 624)),
+                (98, (384, 842, 1152, 238)),
+                (145, final),
+            ]:
+                click(history, x, 119)
+                wait_for(lambda: geometry(panel) == expected)
+                assert geometry(history) == original
+                assert d.get_input_focus().focus.id == history.id
+        finally:
+            app.terminate()
+            app.wait(timeout=5)
+            time.sleep(0.25)
+d.close()
+print("Live docking on four edges, independent dimensions, history focus and restart OK")
