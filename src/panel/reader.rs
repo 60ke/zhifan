@@ -1,6 +1,6 @@
 //! Read-only text preview. Offsets refer to bytes in the original string,
 //! including its line endings. Never copy the visually wrapped representation.
-use super::Panel;
+use super::{Panel, PreviewMode};
 use gpui::*;
 use std::ops::Range;
 use zhifan::search::Matcher;
@@ -180,7 +180,7 @@ impl Reader {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |p, e: &MouseDownEvent, _, cx| {
-                    if let Some((_, r, false)) = &mut p.preview {
+                    if let Some((_, r, PreviewMode::Text | PreviewMode::Caption)) = &mut p.preview {
                         r.drag(&layout, e.position, true);
                         p.message.clear();
                         cx.notify();
@@ -188,7 +188,7 @@ impl Reader {
                 }),
             )
             .on_mouse_move(cx.listener(move |p, e: &MouseMoveEvent, _, cx| {
-                if let Some((_, r, false)) = &mut p.preview
+                if let Some((_, r, PreviewMode::Text | PreviewMode::Caption)) = &mut p.preview
                     && r.anchor.is_some()
                     && e.dragging()
                 {
@@ -199,7 +199,7 @@ impl Reader {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|p, _, _, _| {
-                    if let Some((_, r, false)) = &mut p.preview {
+                    if let Some((_, r, PreviewMode::Text | PreviewMode::Caption)) = &mut p.preview {
                         r.anchor = None;
                     }
                 }),
@@ -207,7 +207,7 @@ impl Reader {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|p, _, _, _| {
-                    if let Some((_, r, false)) = &mut p.preview {
+                    if let Some((_, r, PreviewMode::Text | PreviewMode::Caption)) = &mut p.preview {
                         r.anchor = None;
                     }
                 }),

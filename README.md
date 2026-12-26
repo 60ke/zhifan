@@ -250,6 +250,10 @@ Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向�
 
 在快捷面板或历史窗口中选中图片，按 Space 打开[原图预览](design/runtime-viewer.png)。阅读长截图时按 W 从顶部开始，滚轮上下浏览，按住 Shift 滚动可横移，也可以拖动图片。按住 Ctrl 或 ⌘ 滚动可围绕指针缩放。双击可在原始像素和适应窗口之间切换。
 
+按 I 或点「说明」可查看[打开预览时的图片说明](design/runtime-caption.png)。再次按 I 或点「原图」切回图片。切换不会写入剪贴板，文字选区和图片缩放位置都会保留。说明页支持鼠标拖选、Ctrl+A 全选、Ctrl+C 复制选区和 F3 跳转搜索命中。按 Ctrl+Shift+C、Enter 或点「复制说明」可复制完整说明并保持窗口打开，不触发直接粘贴。切换到另一条图片记录时默认显示原图。
+
+图片损坏时仍可主动打开说明页。原图页复制失败时不会自动改为复制说明。
+
 预览沿用 8 MiB、1200 万像素的 PNG 上限。大图在后台解码后按最长边 2048 像素分块，绘制时只提交与窗口相交的块。放大上限为 8 倍。按 Ctrl+C 或点「复制」可复制完整 PNG 并继续预览。按 Enter 沿用复制与粘贴设置，缩放和拖动不会裁切或重采样剪贴板内容。
 
 缩略图和原图预览在后台解码时会校验到 PNG 文件结束块。即使像素完整，文件尾损坏的图片也无法通过预览复制。预览窗口会保留当前显示图片的原始 PNG，最多额外占用 8 MiB。即使数据库里的图片被替换，复制的仍是眼前的版本。关闭后重开可加载新图。图片仍在加载时，复制最多等待 500 毫秒。切换预览、窗口失焦、解码失败或超时都会取消等待中的操作，剪贴板保持原样。超时后请等图片显示再复制。
@@ -358,6 +362,7 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | Ctrl+Shift+C（macOS 也可用 ⌘Shift+C） | 文本预览中复制全文，保留选区 |
 | Ctrl+A、Ctrl+C（macOS 也可用 ⌘A、⌘C） | 文本预览中全选、复制选区 |
 | ↑、↓、Page Up、Page Down、Home、End | 文本预览中滚动、翻页、跳到开头或结尾 |
+| I | 图片预览中切换原图与说明 |
 | F5 | 图片预览失败时重新读取原图 |
 | 0、W、1 | 图片预览中适应窗口、适应宽度、按屏幕物理像素 1∶1 显示 |
 | +、− | 图片预览中放大、缩小 |
@@ -429,6 +434,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/midnight.py tar
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repair.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/caption.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_copy.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/list_copy.py target/debug/zhifan

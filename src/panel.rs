@@ -30,6 +30,13 @@ const TYPES: [(&str, Kind); 5] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
+enum PreviewMode {
+    Text,
+    Image,
+    Caption,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Command {
     Manage(Bulk),
     Pick(picker::Action),
@@ -56,6 +63,7 @@ enum Command {
     Grant(Term),
     Mcp(bool),
     Archive(ArchiveAction),
+    ToggleCaption,
     RetryImage(i64),
     Repair(i64),
     ResolveRepair(bool),
@@ -256,7 +264,7 @@ pub struct Panel {
     starred: bool,
     filter: Kind,
     type_menu: Option<usize>,
-    preview: Option<(i64, reader::Reader, bool)>,
+    preview: Option<(i64, reader::Reader, PreviewMode)>,
     preview_favorite: Option<bool>,
     span: f64,
     list_height: Option<Pixels>,
@@ -1397,10 +1405,12 @@ impl Panel {
                 // A preview owns the displayed version even when the stored
                 // bytes or the record type changes in another window.
                 let content = match &self.preview {
-                    Some((shown, reader, false)) if *shown == id => {
+                    Some((shown, reader, PreviewMode::Text | PreviewMode::Caption))
+                        if *shown == id =>
+                    {
                         Content::Text(reader.full_text().to_owned())
                     }
-                    Some((shown, _, true)) if *shown == id => {
+                    Some((shown, _, PreviewMode::Image)) if *shown == id => {
                         let photo = self
                             .images
                             .full(id)
@@ -1656,7 +1666,9 @@ impl Panel {
                 return Ok(());
             }
             Read(action) => {
-                if let Some((_, reader, false)) = &mut self.preview {
+                if let Some((_, reader, PreviewMode::Text | PreviewMode::Caption)) =
+                    &mut self.preview
+                {
                     if action == reader::Action::Copy {
                         let selected = reader.selected();
                         if selected.is_empty() {
@@ -1673,8 +1685,18 @@ impl Panel {
                 }
                 return Ok(());
             }
+            ToggleCaption => {
+                if let Some((_, _, mode)) = &mut self.preview {
+                    *mode = match *mode {
+                        PreviewMode::Image => PreviewMode::Caption,
+                        PreviewMode::Caption => PreviewMode::Image,
+                        PreviewMode::Text => return Ok(()),
+                    };
+                }
+                return Ok(());
+            }
             RetryImage(id) => {
-                if matches!(self.preview, Some((shown, _, true)) if shown == id)
+                if matches!(self.preview, Some((shown, _, PreviewMode::Image)) if shown == id)
                     && matches!(self.images.full(id), Some(Err(_)))
                 {
                     // Drop the cached failure and thumbnail. The next render
@@ -1700,7 +1722,15 @@ impl Panel {
                 self.images.close_preview(w);
                 self.images.viewer = viewer::Viewer::default();
                 self.preview_favorite = db.is_favorite(id).ok();
-                self.preview = Some((id, reader, image));
+                self.preview = Some((
+                    id,
+                    reader,
+                    if image {
+                        PreviewMode::Image
+                    } else {
+                        PreviewMode::Text
+                    },
+                ));
                 self.message.clear();
                 return Ok(());
             }
@@ -1973,7 +2003,7 @@ impl Panel {
         } else {
             self.focus.focus(w);
             if let Copy(id) | CopyOnly(id) = a
-                && matches!(self.preview, Some((shown, _, true)) if shown == id)
+                && matches!(self.preview, Some((shown, _, PreviewMode::Image)) if shown == id)
                 && self.images.full(id).is_none()
             {
                 self.images.pending_copy = Some((a, std::time::Instant::now()));
@@ -2281,7 +2311,7 @@ impl Render for Panel {
                     && p.selection.mode == Mode::Off
                     && p.preview
                         .as_ref()
-                        .is_none_or(|(_, _, image)| *image || mods.shift)
+                        .is_none_or(|(_, _, mode)| *mode == PreviewMode::Image || mods.shift)
                 {
                     w.prevent_default();
                     cx.stop_propagation();
@@ -2344,7 +2374,15 @@ impl Render for Panel {
                     p.trigger(Locate(id), w, cx);
                     return;
                 }
-                if let Some((id, _, image)) = &p.preview {
+                if let Some((id, _, mode)) = &p.preview {
+                    if key == "i" && *mode != PreviewMode::Text && *mods == Modifiers::default() {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        if !e.is_held {
+                            p.trigger(ToggleCaption, w, cx);
+                        }
+                        return;
+                    }
                     if mods.alt
                         && !mods.control
                         && !mods.platform
@@ -2361,13 +2399,15 @@ impl Render for Panel {
                         }
                         return;
                     }
-                    if !*image && let Some(action) = reader::Reader::key(key, mods) {
+                    if *mode != PreviewMode::Image
+                        && let Some(action) = reader::Reader::key(key, mods)
+                    {
                         w.prevent_default();
                         cx.stop_propagation();
                         p.trigger(Read(action), w, cx);
                         return;
                     }
-                    if *image
+                    if *mode == PreviewMode::Image
                         && !mods.alt
                         && !mods.control
                         && !mods.platform
@@ -2379,7 +2419,7 @@ impl Render for Panel {
                         return;
                     }
                     let action = match key {
-                        "f5" if *image
+                        "f5" if *mode == PreviewMode::Image
                             && !e.is_held
                             && *mods == Modifiers::default()
                             && matches!(p.images.full(*id), Some(Err(_))) =>
@@ -2387,6 +2427,11 @@ impl Render for Panel {
                             RetryImage(*id)
                         }
                         "space" => Back,
+                        "enter"
+                            if *mods == Modifiers::default() && *mode == PreviewMode::Caption =>
+                        {
+                            CopyOnly(*id)
+                        }
                         "enter" if *mods == Modifiers::default() => Copy(*id),
                         "e" => Edit(*id, false),
                         "t" if *mods == Modifiers::default() => Edit(*id, true),
@@ -2776,7 +2821,7 @@ impl Render for Panel {
             );
         }
         let filtered = self.criteria != Search::default();
-        if let Some((id, body, image)) = &mut self.preview {
+        if let Some((id, body, mode)) = &mut self.preview {
             let mut bar = line().flex_wrap().child(btn("‹ 返回", Back));
             if self.ids.len() > 1 {
                 let adjacent = |label: &str, delta| match self
@@ -2819,10 +2864,17 @@ impl Render for Panel {
                 );
             }
             bar = bar
-                .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
+                .child(btn(
+                    match mode {
+                        PreviewMode::Text => "复制全文",
+                        PreviewMode::Image => "复制",
+                        PreviewMode::Caption => "复制说明",
+                    },
+                    CopyOnly(*id),
+                ))
                 .when(!self.history, |s| s.child(btn("全部历史", SwitchWindow)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
-            if *image {
+            if *mode == PreviewMode::Image {
                 use viewer::Zoom::*;
                 bar = bar
                     .child(btn("适应", Zoom(Fit)))
@@ -2830,7 +2882,8 @@ impl Render for Panel {
                     .child(btn("1:1", Zoom(Actual)))
                     .child(btn("−", Zoom(Out)))
                     .child(btn("+", Zoom(In)))
-                    .child(btn("从备份修复", Repair(*id)).text_color(rgb(accent)));
+                    .child(btn("从备份修复", Repair(*id)).text_color(rgb(accent)))
+                    .child(btn("说明 · I", ToggleCaption).text_color(rgb(accent)));
                 if let Some(Ok(photo)) = self.images.full(*id)
                     && w.viewport_size().width >= px(720.)
                 {
@@ -2845,6 +2898,9 @@ impl Render for Panel {
                 }
             } else {
                 use reader::Action;
+                if *mode == PreviewMode::Caption {
+                    bar = bar.child(btn("原图 · I", ToggleCaption).text_color(rgb(accent)));
+                }
                 bar = bar.child(btn("复制选区", Read(Action::Copy)));
                 if let Some(count) = body.counter() {
                     bar = bar
@@ -2870,7 +2926,7 @@ impl Render for Panel {
                 .bg(gradient(surface))
                 .rounded_lg()
                 .p_2();
-            return root.child(bar).child(if *image {
+            return root.child(bar).child(if *mode == PreviewMode::Image {
                 self.images.request(*id, true, &m.db_path, w, cx);
                 match self.images.full(*id) {
                     Some(Ok(image)) => content.child(self.images.viewer.render(image.clone(), cx)),
