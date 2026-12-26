@@ -334,6 +334,8 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 
 在 Debian 13 上安装构建依赖、Python 3.11+、desktop-file-utils、binutils 和 dpkg-dev，运行 `packaging/deb.sh debug` 构建开发包或 `packaging/deb.sh release` 构建优化包。输出在 Cargo 目标目录。安装包包含应用、桌面菜单入口、B0 矢量图标和说明，不开启自动记录。运行需要可用的 Vulkan 驱动。安装包使用 dpkg-shlibdeps 从程序读取共享库版本要求，并补充动态加载的库。较旧系统请先检查 `dpkg-deb -f 包文件.deb Depends`。
 
+Debian 开发包版本采用 `0.1.0~dev.<构建时间>+git<提交前12位>`。源码压缩包、工作区有改动或无法确认提交时，后缀为 `+local`。构建时间默认取 Unix 秒，可用 `SOURCE_DATE_EPOCH` 固定。不同秒构建的开发包按时间排序，高于旧的 `0.1.0~dev`，低于同版本的正式包。安装前用 `dpkg-deb -f 包文件.deb Version` 检查，安装后用 `zhifan --build-info` 核对。普通 Cargo 构建只显示应用版本。升级后请退出托盘中仍在运行的旧程序并重新打开知返。
+
 三个平台的打包脚本会解包并核对程序版本，成功后在包旁生成 `.sha256` 文件。在输出目录运行 `sha256sum -c 包文件.deb.sha256` 或 macOS 的 `shasum -a 256 -c 包文件.zip.sha256`。Windows 用 `Get-FileHash -Algorithm SHA256 包文件.zip` 对照清单。
 
 ### 快捷操作
@@ -410,6 +412,7 @@ cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 python3 tests/cli.py target/debug/zhifan
+bash tests/deb-version.sh
 python3 tests/mcp.py target/debug/zhifan
 python3 tests/archive.py target/debug/zhifan
 ```

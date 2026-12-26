@@ -26,13 +26,15 @@ with tempfile.TemporaryDirectory() as root:
         return result.stderr if error else result.stdout
 
     assert run("-V") == run("--version") == f"zhifan {version}\n"
+    build = run("--build-info")
+    assert build == run("-V") or build.startswith(f"zhifan {version} (deb {version}")
     help_text = run("--help")
     assert run("-h") == help_text
     for mode in ("--verify", "--import", "--export", "--export-recoverable"):
         assert mode in help_text
         for args in ((), ("",), ("--help",), ("-V",), ("a", "b")):
             assert "路径" in run(mode, *args, error=True)
-    for mode in ("--version", "--help", "--mcp", "--history", "--summon"):
+    for mode in ("--version", "--build-info", "--help", "--mcp", "--history", "--summon"):
         assert mode in help_text
         assert "参数过多" in run(mode, "--history", error=True)
     assert "未知选项" in run("--histroy", error=True)

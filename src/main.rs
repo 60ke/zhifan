@@ -403,6 +403,7 @@ const HELP: &str = "知返 · Zhifan
   --export-recoverable FILE      导出可恢复的记录并列出遗漏项
   -h, --help                     查看帮助
   -V, --version                  查看版本
+  --build-info                   查看版本及 Debian 构建信息
 
 导出文件含明文剪贴板内容，请妥善保管。";
 
@@ -440,6 +441,14 @@ fn main() -> anyhow::Result<()> {
             }
             "--version" | "-V" => {
                 println!("zhifan {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--build-info" => {
+                let version = env!("CARGO_PKG_VERSION");
+                match option_env!("ZHIFAN_DEB_VERSION") {
+                    Some(deb) => println!("zhifan {version} (deb {deb})"),
+                    None => println!("zhifan {version}"),
+                }
                 return Ok(());
             }
             "--mcp" => return mcp::run(),
