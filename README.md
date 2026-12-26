@@ -421,6 +421,14 @@ python3 tests/mcp.py target/debug/zhifan
 python3 tests/archive.py target/debug/zhifan
 ```
 
+Debian 菜单默认打开快捷面板，支持桌面操作的启动器还可从知返的右键菜单进入「全部历史」。X11 快捷面板和历史窗口都提供 B0 窗口图标。以下测试需要 python-xlib 和系统 Python 的 python3-gi，使用 GIO 读取解包后的桌面菜单文件，并验证重复启动、窗口焦点和图标。
+
+```sh
+stage=$(mktemp -d)
+dpkg-deb -x 包文件.deb "$stage"
+xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/desktop_entry.py "$1"' sh "$stage"
+```
+
 在隔离的 Xvfb 桌面使用 python-xlib、Tk 和 Vulkan 软件驱动验证全局快捷键。此测试会模拟键盘操作，请勿指向工作桌面。
 
 ```sh

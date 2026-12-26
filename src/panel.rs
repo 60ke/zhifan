@@ -465,11 +465,7 @@ impl Panel {
             #[cfg(target_os = "linux")]
             sway_target: None,
             #[cfg(target_os = "linux")]
-            desktop: if history {
-                None
-            } else {
-                crate::desktop::Desktop::install(w, cx)
-            },
+            desktop: crate::desktop::Desktop::install(history, w, cx),
             #[cfg(target_os = "linux")]
             _tray: (!history).then(|| crate::tray::install(&model, w, cx)),
             tray_ready: false,

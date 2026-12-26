@@ -6,6 +6,7 @@ use x11rb::{
     connection::Connection,
     protocol::{Event, xproto::*, xtest},
     rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
 };
 
 pub struct Desktop {
@@ -19,7 +20,7 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    fn connect(marker: &str) -> Result<Self> {
+    fn identify(marker: &str) -> Result<(RustConnection, Window, Window)> {
         // GPUI 0.2.2's X11 HasWindowHandle panics. Identify our temporary title,
         // including the extra frame a reparenting window manager may have added.
         let (conn, screen) = x11rb::connect(None)?;
@@ -46,7 +47,30 @@ impl Desktop {
             }
             candidates = next;
         }
-        let panel = found.ok_or_else(|| anyhow::anyhow!("找不到面板"))?;
+        let window = found.ok_or_else(|| anyhow::anyhow!("找不到知返窗口"))?;
+        Ok((conn, root, window))
+    }
+
+    fn set_icon(conn: &RustConnection, window: Window) -> Result<()> {
+        // The tray stores network-order ARGB bytes. EWMH expects CARDINALs
+        // in the connection's byte order, prefixed by width and height.
+        let argb = include_bytes!(concat!(env!("OUT_DIR"), "/tray.argb"));
+        let mut icon = Vec::with_capacity(2 + argb.len() / 4);
+        icon.extend([112, 112]);
+        icon.extend(
+            argb.as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_be_bytes),
+        );
+        let atom = conn.intern_atom(false, b"_NET_WM_ICON")?.reply()?.atom;
+        conn.change_property32(PropMode::REPLACE, window, atom, AtomEnum::CARDINAL, &icon)?
+            .check()?;
+        Ok(())
+    }
+
+    fn connect(conn: RustConnection, root: Window, panel: Window) -> Result<Self> {
         conn.change_window_attributes(
             panel,
             &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
@@ -94,6 +118,7 @@ impl Desktop {
     }
 
     pub fn install(
+        history: bool,
         w: &mut gpui::Window,
         cx: &mut gpui::Context<super::panel::Panel>,
     ) -> Option<Self> {
@@ -102,9 +127,22 @@ impl Desktop {
         }
         let marker = format!("zhifan-panel-{}", std::process::id());
         w.set_window_title(&marker);
-        let result = Self::connect(&marker);
-        w.set_window_title("知返");
-        let desktop = result
+        let result = Self::identify(&marker);
+        w.set_window_title(if history {
+            "知返 · 全部历史"
+        } else {
+            "知返"
+        });
+        let (conn, root, window) = result
+            .map_err(|e| eprintln!("X11 窗口识别失败: {e}"))
+            .ok()?;
+        if let Err(e) = Self::set_icon(&conn, window) {
+            eprintln!("X11 图标设置失败: {e}");
+        }
+        if history {
+            return None;
+        }
+        let desktop = Self::connect(conn, root, window)
             .map_err(|e| eprintln!("Ctrl+Alt+V 注册失败: {e}"))
             .ok()?;
         let conn = desktop.conn.clone();
