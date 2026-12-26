@@ -294,6 +294,7 @@ pub struct Panel {
     selected: usize,
     // Retain subpixel motion past 2^24 logical pixels in long histories.
     offset: f64,
+    gesture: ScrollGesture,
     following_wheel: bool,
     last_frame: Option<std::time::Instant>,
     target: f64,
@@ -507,6 +508,7 @@ impl Panel {
             searching: None,
             selected: 0,
             offset: 0.,
+            gesture: ScrollGesture::default(),
             following_wheel: false,
             last_frame: None,
             target: 0.,
@@ -633,6 +635,7 @@ impl Panel {
         self.pending_paste.cancel();
         self.type_menu = None;
         self.cancel_submit();
+        self.gesture = ScrollGesture::default();
         self.last_frame = None;
         self.images.retain(&[], w);
         self.images.close_preview(w);
@@ -1012,6 +1015,7 @@ impl Panel {
         self.location_missing = false;
         self.ids.clear();
         self.cards.clear();
+        self.gesture = ScrollGesture::default();
         self.following_wheel = false;
         self.last_frame = None;
         self.selected = 0;
@@ -3527,7 +3531,13 @@ impl Render for Panel {
                     return;
                 }
                 let d = e.delta.pixel_delta(px(42.));
-                let delta = f64::from(f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y }));
+                let delta = p.gesture.delta(
+                    f32::from(d.x).into(),
+                    f32::from(d.y).into(),
+                    e.delta.precise(),
+                    e.touch_phase,
+                    std::time::Instant::now(),
+                );
                 if delta == 0. || !delta.is_finite() {
                     return;
                 }
@@ -3868,6 +3878,50 @@ fn visible_centers(
     first..end
 }
 
+#[derive(Default)]
+struct ScrollGesture {
+    horizontal: Option<(bool, std::time::Instant)>,
+}
+
+impl ScrollGesture {
+    fn delta(
+        &mut self,
+        x: f64,
+        y: f64,
+        precise: bool,
+        phase: gpui::TouchPhase,
+        now: std::time::Instant,
+    ) -> f64 {
+        use gpui::TouchPhase;
+        if !precise || matches!(phase, TouchPhase::Started) {
+            self.horizontal = None;
+        }
+        let previous = self.horizontal;
+        if matches!(phase, TouchPhase::Ended) {
+            self.horizontal = None;
+        }
+        if !x.is_finite() || !y.is_finite() || (x == 0. && y == 0.) {
+            return 0.;
+        }
+        // On a diagonal, tiny changes in axis dominance can invert the
+        // mapped delta. Require a clear turn, without filtering its pixels.
+        let horizontal = match previous {
+            Some((was_x, last)) if now.duration_since(last) < Duration::from_millis(120) => {
+                if was_x {
+                    y.abs() <= x.abs() * 1.5
+                } else {
+                    x.abs() > y.abs() * 1.5
+                }
+            }
+            _ => x.abs() > y.abs(),
+        };
+        if precise && !matches!(phase, TouchPhase::Ended) {
+            self.horizontal = Some((horizontal, now));
+        }
+        if horizontal { x } else { y }
+    }
+}
+
 fn scroll_target(offset: f64, target: f64, delta: f64, extent: f64, precise: bool) -> f64 {
     // A touchpad gesture takes over from the visible position, not a pending wheel jump.
     let base = if precise || (target - offset) * delta > 0. {
@@ -3926,6 +3980,34 @@ mod tests {
         assert_eq!(visible_centers(0., 20., 60., 6., 1), 0..1);
         assert_eq!(visible_centers(0., 2000., 60., 6., 2), 0..2);
     }
+    #[test]
+    fn diagonal_motion_keeps_its_axis_until_a_clear_turn() {
+        use gpui::TouchPhase::*;
+        let mut gesture = super::ScrollGesture::default();
+        let start = std::time::Instant::now();
+        let mut delta = |x, y, phase| gesture.delta(x, y, true, phase, start);
+        assert_eq!(delta(-5., 4., Started), -5.);
+        assert_eq!(delta(-4., 5., Moved), -4.);
+        assert_eq!(delta(4., -5., Moved), 4.);
+        assert_eq!(delta(1., -5., Moved), -5.);
+        assert_eq!(delta(0., 0., Moved), 0.);
+        assert_eq!(delta(5., -4., Ended), -4.);
+        assert_eq!(delta(5., -4., Moved), 5.);
+        assert_eq!(delta(4., -5., Started), -5.);
+    }
+
+    #[test]
+    fn wheel_and_new_gestures_choose_their_own_axis() {
+        use gpui::TouchPhase::Moved;
+        let mut gesture = super::ScrollGesture::default();
+        let start = std::time::Instant::now();
+        let later = start + Duration::from_millis(150);
+        assert_eq!(gesture.delta(0.25, -0.2, true, Moved, start), 0.25);
+        assert_eq!(gesture.delta(0.2, -0.25, true, Moved, later), -0.25);
+        assert_eq!(gesture.delta(5., -4., false, Moved, later), 5.);
+        assert_eq!(gesture.delta(4., -5., true, Moved, later), -5.);
+    }
+
     #[test]
     fn gestures_reverse_and_take_over_without_jumping() {
         assert_eq!(scroll_target(20., 100., -10., 300., false), 110.);
