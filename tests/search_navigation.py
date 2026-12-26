@@ -5,6 +5,7 @@ import time
 from batch import d, key, run
 from edit import focus
 from fast_search import burst, expect
+from wheel import clipboard
 
 
 def check(path):
@@ -24,6 +25,23 @@ def check(path):
             key("Control_L", "a")
             burst(*phrase, "Escape", *moves)
 
+        search("row", "Down", "Down")
+        key("Control_L", "c")
+        expect(b"row 02")
+        search("ow")
+        key("Alt_L", "4")
+        expect(b"row 03")
+        search("row", "End")
+        key("Alt_L", "1")
+        time.sleep(.6)
+        first_visible = clipboard()
+        assert first_visible.startswith("row ") and 20 < int(first_visible[4:]) < 39, first_visible
+        key("Alt_L", "1")
+        expect(first_visible.encode())
+        search("39")
+        key("Alt_L", "2")
+        expect(first_visible.encode())  # no second visible row
+        print(f"{width}px: pending Ctrl+C and Alt slots match settled viewport")
         search("row", "Right", "Down", "Return")
         expect(b"row 02")
         search("ow", "End", "Down", "Left", "Return")

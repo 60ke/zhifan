@@ -195,6 +195,32 @@ impl PendingView {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ListCopy {
+    Activate,
+    KeepOpen,
+    Visible(usize),
+}
+
+impl ListCopy {
+    fn from_key(key: &str, mods: &Modifiers) -> Option<Self> {
+        if key == "enter" && *mods == Modifiers::default() {
+            Some(Self::Activate)
+        } else if key == "c" && (mods.control || mods.platform) && !mods.alt {
+            Some(Self::KeepOpen)
+        } else if mods.alt
+            && !mods.control
+            && !mods.platform
+            && !mods.shift
+            && let Ok(n @ 1..=9) = key.parse::<usize>()
+        {
+            Some(Self::Visible(n - 1))
+        } else {
+            None
+        }
+    }
+}
+
 // Input belongs to exactly one scan. Apply each step separately when the
 // result length is known: at the last row, Down followed by Up moves back.
 struct SearchTask {
@@ -203,12 +229,12 @@ struct SearchTask {
     waking: bool,
     moves: Vec<ListMove>,
     view: Option<PendingView>,
-    submit: Option<(std::time::Instant, FocusHandle)>,
+    submit: Option<(std::time::Instant, FocusHandle, ListCopy)>,
 }
 
 impl SearchTask {
-    fn submit(&mut self, focus: FocusHandle) {
-        self.submit = Some((std::time::Instant::now(), focus));
+    fn submit(&mut self, focus: FocusHandle, action: ListCopy) {
+        self.submit = Some((std::time::Instant::now(), focus, action));
     }
 }
 
@@ -294,7 +320,7 @@ impl Panel {
                     return;
                 }
                 if let Some(task) = &mut p.searching {
-                    task.submit(p.search.read(cx).focus_handle(cx));
+                    task.submit(p.search.read(cx).focus_handle(cx), ListCopy::Activate);
                 } else if let Some(&id) = p.ids.first() {
                     p.trigger(Command::Copy(id), w, cx)
                 }
@@ -1209,13 +1235,28 @@ impl Panel {
                             p.trigger(action, w, cx);
                         }
                     } else if let Some(id) = id
-                        && let Some((pressed, focus)) = task.submit
+                        && let Some((pressed, focus, copy)) = task.submit
                         && focus.is_focused(w)
                     {
-                        if pressed.elapsed() < Duration::from_millis(500) {
-                            p.trigger(Command::Copy(id), w, cx);
+                        if pressed.elapsed() >= Duration::from_millis(500) {
+                            p.message = "刷新完成，请重新复制".into();
                         } else {
-                            p.message = "搜索完成，请再次回车".into();
+                            match copy {
+                                ListCopy::Activate => p.trigger(Copy(id), w, cx),
+                                ListCopy::KeepOpen => p.trigger(CopyOnly(id), w, cx),
+                                ListCopy::Visible(slot) => {
+                                    // The new selection hasn't been laid out yet. Resolve
+                                    // Alt numbers using the same offset as the next frame.
+                                    let offset = if p.realign {
+                                        p.aligned_offset(p.step)
+                                    } else {
+                                        p.offset
+                                    };
+                                    if let Some(i) = p.shortcuts_at(offset).nth(slot) {
+                                        p.trigger(Copy(p.ids[i]), w, cx);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1940,8 +1981,13 @@ impl Render for Panel {
                 }
                 let movement = ListMove::from_key(key, ((p.span / p.step) as usize).max(1));
                 let pending_view = PendingView::from_key(key);
-                if (movement.is_some() || pending_view.is_some())
-                    && *mods == Modifiers::default()
+                let copy = ListCopy::from_key(key, mods);
+                if (copy.is_some()
+                    || ((movement.is_some() || pending_view.is_some())
+                        && *mods == Modifiers::default()))
+                    && !p.location_missing
+                    && !p.seek.dragging()
+                    && p.seek.number.is_none()
                     && p.focus.is_focused(w)
                     && p.ids.is_empty()
                     && p.selection.mode == Mode::Off
@@ -1956,6 +2002,12 @@ impl Render for Panel {
                 {
                     w.prevent_default();
                     cx.stop_propagation();
+                    if let Some(copy) = copy {
+                        if !e.is_held {
+                            task.submit(p.focus.clone(), copy);
+                        }
+                        return;
+                    }
                     task.submit = None;
                     if let Some(movement) = movement {
                         if matches!(movement, ListMove::First | ListMove::Last) {
@@ -2108,9 +2160,7 @@ impl Render for Panel {
                 }
                 // Copying for inspection must not dismiss the panel or synthesize
                 // a paste. The text reader owns plain Ctrl+C for its selection.
-                if key == "c"
-                    && (mods.control || mods.platform)
-                    && !mods.alt
+                if matches!(copy, Some(ListCopy::KeepOpen))
                     && p.selection.mode == Mode::Off
                     && p.preview
                         .as_ref()
@@ -2330,35 +2380,15 @@ impl Render for Panel {
                     w.prevent_default();
                     return;
                 }
-                if mods.alt
-                    && !mods.control
-                    && !mods.platform
-                    && !mods.shift
-                    && !e.is_held
-                    && let Ok(n @ 1..=9) = key.parse::<usize>()
-                {
-                    if let Some(index) = p.shortcut_range().nth(n - 1)
-                        && let Some(&id) = p.ids.get(index)
+                if let Some(ListCopy::Visible(slot)) = copy {
+                    if !e.is_held
+                        && let Some(index) = p.shortcut_range().nth(slot)
                     {
-                        p.trigger(Copy(id), w, cx);
+                        p.trigger(Copy(p.ids[index]), w, cx);
                     }
                     return;
                 }
                 if p.location_missing && movement.is_none() {
-                    return;
-                }
-                // Returning from the picker or search field focuses the list
-                // before SQLite has necessarily produced the first matching ID.
-                if key == "enter"
-                    && !e.is_held
-                    && *mods == Modifiers::default()
-                    && p.ids.is_empty()
-                    && p.selection.mode == Mode::Off
-                    && let Some(task) = &mut p.searching
-                    && task.accept_list_keys
-                    && (task.waking || p.pending_location.is_none())
-                {
-                    task.submit(p.focus.clone());
                     return;
                 }
                 if let Some(&id) = p.ids.get(p.selected) {
@@ -2882,10 +2912,7 @@ impl Render for Panel {
         self.extent = (self.ids.len() as f64 * self.step - span).max(0.);
         if self.realign || self.step != previous_step || self.span != previous_span {
             self.realign = false;
-            let left = self.selected as f64 * self.step;
-            self.target = (self.target / previous_step * self.step)
-                .clamp((left + self.step - span).max(0.).min(left), left)
-                .min(self.extent);
+            self.target = self.aligned_offset(previous_step);
             self.offset = self.target;
             self.last_frame = None;
         }
@@ -3614,9 +3641,20 @@ fn ease(current: f64, target: f64, elapsed: Duration) -> f64 {
 }
 
 impl Panel {
+    fn aligned_offset(&self, previous_step: f64) -> f64 {
+        let left = self.selected as f64 * self.step;
+        (self.target / previous_step * self.step)
+            .clamp((left + self.step - self.span).max(0.).min(left), left)
+            .min((self.ids.len() as f64 * self.step - self.span).max(0.))
+    }
+
     fn shortcut_range(&self) -> std::ops::Range<usize> {
+        self.shortcuts_at(self.offset)
+    }
+
+    fn shortcuts_at(&self, offset: f64) -> std::ops::Range<usize> {
         visible_centers(
-            self.offset,
+            offset,
             self.span,
             self.step,
             self.card_gap(),
