@@ -380,33 +380,66 @@ fn archive(action: ArchiveAction, path: &std::path::Path) -> anyhow::Result<Stri
     }
 }
 
+const HELP: &str = "知返 · Zhifan
+
+用法  zhifan [选项]
+
+  无参数                         打开快捷面板
+  --history                      打开全部历史
+  --summon                       唤醒面板（Sway 快捷键）
+  --mcp                          启动本地 MCP 标准输入输出服务
+  --verify FILE                  校验 JSON 备份，不导入
+  --import FILE                  合并导入 JSON 备份
+  --export FILE                  导出到新的 JSON 文件
+  --export-recoverable FILE      导出可恢复的记录并列出遗漏项
+  -h, --help                     查看帮助
+  -V, --version                  查看版本
+
+导出文件含明文剪贴板内容，请妥善保管。";
+
 fn main() -> anyhow::Result<()> {
-    if let Some(action) = std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|s| s.to_str())
-        .and_then(|s| match s {
+    let mut args = std::env::args_os().skip(1);
+    let option = args.next();
+    let mode = if let Some(option) = option {
+        let Some(flag) = option.to_str() else {
+            anyhow::bail!("选项编码无效，请运行 zhifan --help")
+        };
+        let action = match flag {
             "--verify" => Some(ArchiveAction::Verify),
             "--export-recoverable" => Some(ArchiveAction::Recoverable),
             "--export" => Some(ArchiveAction::Export),
             "--import" => Some(ArchiveAction::Import),
             _ => None,
-        })
-    {
-        let Some(path) = std::env::args_os().nth(2) else {
-            anyhow::bail!("请提供 JSON 文件路径")
         };
-        anyhow::ensure!(std::env::args_os().len() == 3, "只支持一个文件路径");
-        println!("{}", archive(action, std::path::Path::new(&path))?);
-        return Ok(());
-    }
-    if std::env::args().nth(1).as_deref() == Some("--mcp") {
-        return mcp::run();
-    }
-    let mode = match std::env::args().nth(1).as_deref() {
-        Some("--history") => Launch::History,
-        Some("--summon") => Launch::Summon,
-        _ => Launch::Panel,
+        if let Some(action) = action {
+            let Some(path) = args.next() else {
+                anyhow::bail!("请提供 JSON 文件路径")
+            };
+            anyhow::ensure!(args.next().is_none(), "只支持一个文件路径");
+            anyhow::ensure!(
+                !path.is_empty() && !path.as_encoded_bytes().starts_with(b"-"),
+                "请提供文件路径（以 - 开头的文件名请加 ./ 前缀）"
+            );
+            println!("{}", archive(action, std::path::Path::new(&path))?);
+            return Ok(());
+        }
+        anyhow::ensure!(args.next().is_none(), "参数过多，请运行 zhifan --help");
+        match flag {
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            "--version" | "-V" => {
+                println!("zhifan {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--mcp" => return mcp::run(),
+            "--history" => Launch::History,
+            "--summon" => Launch::Summon,
+            _ => anyhow::bail!("未知选项，请运行 zhifan --help"),
+        }
+    } else {
+        Launch::Panel
     };
     let path = zhifan::path()?;
     #[cfg(target_os = "linux")]

@@ -15,7 +15,22 @@ try {
     $exe = Join-Path $target "x86_64-pc-windows-msvc/release/zhifan.exe"
     $zip = Join-Path $target "zhifan-windows-x64.zip"
     Compress-Archive -LiteralPath $exe, "README.md", "LICENSE" -DestinationPath $zip -Force
-    Get-FileHash -Algorithm SHA256 $zip
+    $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "Cannot read Cargo metadata" }
+    $version = ($metadata.packages | Where-Object { $_.name -eq "zhifan" }).version
+    $check = New-Item -ItemType Directory -Path (Join-Path $target ([guid]::NewGuid().ToString()))
+    try {
+        Expand-Archive -LiteralPath $zip -DestinationPath $check.FullName
+        $actual = & (Join-Path $check.FullName "zhifan.exe") --version
+        if ($LASTEXITCODE -ne 0 -or $actual -cne "zhifan $version") {
+            throw "Package version mismatch"
+        }
+    } finally {
+        Remove-Item -LiteralPath $check.FullName -Recurse -Force
+    }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    "$hash  $(Split-Path -Leaf $zip)" | Tee-Object -Variable checksum
+    $checksum | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
 } finally {
     Pop-Location
 }

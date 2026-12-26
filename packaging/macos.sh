@@ -11,6 +11,7 @@ contents="$app/Contents"
 icons="$stage/zhifan.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons"
 install -m755 "$target/release/zhifan" "$contents/MacOS/zhifan"
+install -m644 README.md LICENSE "$contents/Resources/"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" design/B0.png --out "$icons/icon_${size}x${size}.png" >/dev/null
   double=$((size*2))
@@ -34,5 +35,13 @@ PLIST
 plutil -lint "$contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" "$stage/zhifan-macos-$(uname -m).zip"
+name="zhifan-macos-$(uname -m).zip"
+ditto -c -k --keepParent "$app" "$stage/$name"
+check=$(mktemp -d "$stage/check.XXXXXXXX")
+trap 'rm -rf -- "$check"' EXIT
+ditto -x -k "$stage/$name" "$check"
+codesign --verify --strict "$check/知返.app"
+actual=$("$check/知返.app/Contents/MacOS/zhifan" --version)
+[[ "$actual" == "zhifan $version" ]] || { echo "Package version mismatch" >&2; exit 1; }
+(cd "$stage" && shasum -a 256 "$name" | tee "$name.sha256")
 echo "$stage"

@@ -26,6 +26,8 @@ Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原�
 cargo run --locked
 ```
 
+安装后用 `zhifan --help` 查看命令，用 `zhifan --version` 查看版本。两者都无需图形桌面，也不会创建历史数据库。文件名以短横线开头时请加 `./` 前缀。
+
 - 每次启动默认暂停。点「开启记录」后再复制。忽略开启时已有内容和连续相同内容。连续快速复制仍可能漏记。支持非空文本（至多 256 KiB）与静态 PNG（至多 8 MiB、1200 万像素）。
 - 临时收集资料时，在[设置的「记录与粘贴」](design/runtime-timed-settings.png)里直接点「1 分钟」「15 分钟」或「1 小时」即可开始限时记录。Linux 托盘中也可以点「只记录…」。[面板](design/runtime-timed-panel.png)显示本地结束时间，可随时提前暂停。限时和普通记录只能在暂停时开启。
 - 到期或提前暂停后，需要手动重新开启，重启应用也会保持暂停。限时只控制自动采集，不清除已保存的内容。到期时仍未送达的剪贴板数据不会补记。系统时间向前调整可能导致提前结束。
@@ -316,7 +318,9 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 
 ### 构建 Debian 包
 
-在 Debian 13 上安装构建依赖、Python 3.11+、desktop-file-utils、binutils 和 dpkg，运行 `packaging/deb.sh debug` 构建开发包或 `packaging/deb.sh release` 构建优化包。输出在 Cargo 目标目录。安装包包含应用、桌面菜单入口、B0 矢量图标和说明，不开启自动记录。运行需要可用的 Vulkan 驱动。
+在 Debian 13 上安装构建依赖、Python 3.11+、desktop-file-utils、binutils 和 dpkg-dev，运行 `packaging/deb.sh debug` 构建开发包或 `packaging/deb.sh release` 构建优化包。输出在 Cargo 目标目录。安装包包含应用、桌面菜单入口、B0 矢量图标和说明，不开启自动记录。运行需要可用的 Vulkan 驱动。安装包使用 dpkg-shlibdeps 从程序读取共享库版本要求，并补充动态加载的库。较旧系统请先检查 `dpkg-deb -f 包文件.deb Depends`。
+
+三个平台的打包脚本会解包并核对程序版本，成功后在包旁生成 `.sha256` 文件。在输出目录运行 `sha256sum -c 包文件.deb.sha256` 或 macOS 的 `shasum -a 256 -c 包文件.zip.sha256`。Windows 用 `Get-FileHash -Algorithm SHA256 包文件.zip` 对照清单。
 
 ### 快捷操作
 
@@ -377,6 +381,7 @@ cargo fmt --all --check
 cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
+python3 tests/cli.py target/debug/zhifan
 python3 tests/mcp.py target/debug/zhifan
 python3 tests/archive.py target/debug/zhifan
 ```
