@@ -166,16 +166,17 @@ impl Desktop {
         Ok(())
     }
 
-    pub fn summon(&mut self, target: Window, w: &gpui::Window) -> Result<()> {
+    /// Return false when pressing the shortcut a second time requests hiding.
+    pub fn summon(&mut self, target: Window, w: &gpui::Window) -> Result<bool> {
         let c = &self.conn;
         ensure!(c.get_input_focus()?.reply()?.focus == target, "焦点已改变");
         if target == self.panel {
             self.dismiss(false)?;
-            w.minimize_window();
-            return Ok(());
+            return Ok(false);
         }
         self.target = (target > 1 && target != self.root).then_some(target);
-        self.show(w)
+        self.show(w)?;
+        Ok(true)
     }
 
     pub fn hide(&mut self) -> Result<()> {

@@ -91,43 +91,22 @@ pub struct Panel {
     _tray: Option<Task<()>>,
     tray_ready: bool,
     hidden: bool,
+    refresh_on_show: bool,
     focus: FocusHandle,
     message: String,
 }
 impl Panel {
-    pub fn new(
-        model: Entity<Model>,
-        history: bool,
-        side: bool,
-        query: String,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder("搜索剪贴板 · #标签 关键词"));
-        search.update(cx, |s, cx| s.set_value(query, w, cx));
-        let body = cx.new(|cx| InputState::new(w, cx).multi_line(true).rows(4));
-        let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
-        cx.subscribe_in(&tags, w, |p, _, event, w, cx| {
-            if p.selection.mode == Mode::Tags && matches!(event, InputEvent::PressEnter { .. }) {
-                p.manage(Bulk::Apply(Change::AddTags), w, cx);
-            }
-        })
-        .detach();
+    // set_value simulates an edit and starts the caret timer even on an
+    // unfocused input. A fresh default value avoids idle repaints and keeps
+    // undo scoped to the current search.
+    fn search_field(query: String, w: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let search = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("搜索剪贴板 · #标签 关键词")
+                .default_value(query)
+        });
         cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
-            InputEvent::Change => {
-                // Programmatic navigation already started the matching search.
-                if p.pending_location.is_some()
-                    && p.search.read(cx).value().trim() == p.criteria.text
-                {
-                    return;
-                }
-                p.forget_location();
-                p.message.clear();
-                p.selected = 0;
-                p.target = 0.;
-                p.offset = 0.;
-                p.refresh(w, cx)
-            }
+            InputEvent::Change => p.search_changed(w, cx),
             InputEvent::PressEnter { .. } => {
                 if p.selection.mode != Mode::Off
                     || p.pending_location.is_some()
@@ -143,6 +122,35 @@ impl Panel {
                 }
             }
             _ => (),
+        })
+        .detach();
+        search
+    }
+
+    fn search_changed(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.forget_location();
+        self.message.clear();
+        self.selected = 0;
+        self.target = 0.;
+        self.offset = 0.;
+        self.refresh(w, cx)
+    }
+
+    pub fn new(
+        model: Entity<Model>,
+        history: bool,
+        side: bool,
+        query: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = Self::search_field(query, w, cx);
+        let body = cx.new(|cx| InputState::new(w, cx).multi_line(true).rows(4));
+        let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
+        cx.subscribe_in(&tags, w, |p, _, event, w, cx| {
+            if p.selection.mode == Mode::Tags && matches!(event, InputEvent::PressEnter { .. }) {
+                p.manage(Bulk::Apply(Change::AddTags), w, cx);
+            }
         })
         .detach();
         // Only reconfigure the floating panel, even when settings were changed
@@ -167,12 +175,15 @@ impl Panel {
         .detach();
         let focus = cx.focus_handle();
         focus.focus(w);
-        #[cfg(target_os = "linux")]
-        cx.observe_window_activation(w, |p, w, _| {
-            if !w.is_window_active() {
-                p.submit = None;
-                // Sway may queue a leave while moving a scratchpad window back.
-                // Invalidate the target unless the compositor already confirms focus.
+        cx.observe_window_activation(w, |p, w, cx| {
+            if w.is_window_active() {
+                p.resume(w, cx);
+                return;
+            }
+            p.submit = None;
+            #[cfg(target_os = "linux")]
+            {
+                // Sway may queue a leave during scratchpad restoration.
                 if p.sway_target.is_some() && !sway::panel_focused() {
                     p.sway_target = None;
                 }
@@ -180,12 +191,8 @@ impl Panel {
                     d.cancel();
                 }
             }
-        })
-        .detach();
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        cx.observe_window_activation(w, |p, w, _| {
-            if !w.is_window_active() {
-                p.submit = None;
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
                 p.native_target = None;
             }
         })
@@ -208,6 +215,7 @@ impl Panel {
             _tray: (!history).then(|| crate::tray::install(&model, w, cx)),
             tray_ready: false,
             hidden: false,
+            refresh_on_show: false,
             model,
             history,
             side,
@@ -342,8 +350,51 @@ impl Panel {
             self.message = "已请求调整尺寸，位置由窗口管理器决定".into();
         }
     }
-    pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
+    // Keep the input and editing state alive, but never decode images or
+    // rescan the history for each clipboard change behind a hidden window.
+    fn suspend(&mut self, w: &mut Window) {
+        self.hidden = true;
+        self.submit = None;
+        self.last_frame = None;
+        self.images.retain(&[], w);
+        self.images.close_preview(w);
+        self.cards.clear();
+        if self.searching.is_some() {
+            self.defer_refresh();
+        }
+    }
+
+    fn defer_refresh(&mut self) {
+        self.searching = None;
+        if !self.refresh_on_show {
+            if (self.selected > 0 || self.saved_results.is_some())
+                && self.pending_location.is_none()
+                && !self.location_missing
+            {
+                self.pending_location = self.ids.get(self.selected).copied();
+            }
+            // A quick Enter on wake must not copy a stale first row.
+            self.ids = Vec::new();
+            self.selected = 0;
+            self.offset = 0.;
+            self.target = 0.;
+            self.refresh_on_show = true;
+        }
+    }
+
+    fn resume(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if !self.hidden {
+            return;
+        }
         self.hidden = false;
+        if std::mem::take(&mut self.refresh_on_show) {
+            self.refresh(w, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.resume(w, cx);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             self.native_target = None;
@@ -354,8 +405,9 @@ impl Panel {
             self.sway_target = None;
         }
         if self.history && !query.is_empty() && self.editing.is_none() && self.review.is_none() {
-            self.search
-                .update(cx, |s, cx| s.set_value(query.to_owned(), w, cx));
+            self.focus.focus(w);
+            self.search = Self::search_field(query.to_owned(), w, cx);
+            self.search_changed(w, cx);
         }
         cx.notify();
         #[cfg(target_os = "linux")]
@@ -408,11 +460,14 @@ impl Panel {
             if d.reposition(&dock, w.scale_factor()).is_ok() {
                 self.side = dock.side();
             }
-            if d.summon(target, w).is_err() {
-                return;
+            match d.summon(target, w) {
+                Ok(true) => (),
+                Ok(false) => return self.hide(w),
+                Err(_) => return,
             }
-            self.hidden = false;
-            if d.armed() && self.editing.is_none() && !self.settings {
+            let armed = d.armed();
+            self.resume(w, cx);
+            if armed && self.editing.is_none() && !self.settings {
                 self.focus.focus(w);
                 self.message =
                     if self.model.read(cx).db.setting("paste").as_deref() == Some("on") {
@@ -425,9 +480,9 @@ impl Panel {
             cx.notify()
         }
     }
-    fn hide(&mut self, w: &Window) {
+    fn hide(&mut self, w: &mut Window) {
         if self.tray_ready {
-            self.hidden = true;
+            self.suspend(w);
             #[cfg(target_os = "linux")]
             if sway::available() && sway::hide().is_ok() {
                 return;
@@ -470,7 +525,7 @@ impl Panel {
                 }
                 return;
             }
-            self.hidden = true;
+            self.suspend(w);
             if paste && let Some(expected) = self.model.read(cx).last.clone() {
                 cx.spawn_in(w, async move |weak, cx| {
                     Timer::after(Duration::from_millis(85)).await;
@@ -506,8 +561,8 @@ impl Panel {
                 cx.notify();
                 return;
             }
+            self.suspend(w);
             self.hide(w);
-            self.hidden = true;
             if paste {
                 let expected = m.last.clone();
                 cx.spawn_in(w, async move |weak, cx| {
@@ -565,13 +620,18 @@ impl Panel {
         self.selected = 0;
         self.offset = 0.;
         self.target = 0.;
-        self.search
-            .update(cx, |s, cx| s.set_value(criteria.text, w, cx));
+        if self.search.read(cx).value().as_ref() != criteria.text {
+            self.search = Self::search_field(criteria.text, w, cx);
+        }
         self.refresh(w, cx);
     }
 
     fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.submit = None;
+        if self.hidden {
+            self.defer_refresh();
+            return;
+        }
         let criteria = Search {
             text: self.search.read(cx).value().trim().to_string(),
             favorites: self.starred,
@@ -966,6 +1026,9 @@ impl Panel {
 use Command::*;
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.hidden {
+            return div();
+        }
         let m = self.model.read(cx);
         let theme = m.theme();
         let (back, surface, edge, glow) = [

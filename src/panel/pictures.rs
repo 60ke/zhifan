@@ -71,6 +71,9 @@ impl Pictures {
                 .await;
             let _ = weak.update(cx, |p, cx| {
                 p.images.busy = false;
+                if p.hidden {
+                    return;
+                }
                 if full {
                     if p.preview.as_ref().is_some_and(|v| v.0 == id) {
                         p.images.full = Some((id, image.ok()));

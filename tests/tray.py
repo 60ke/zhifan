@@ -145,7 +145,19 @@ async def exercise(bus, app, watcher, path):
         await pump()
         assert panel.get_attributes().map_state == X.IsUnmapped
 
-    await hide()
+    # Repeating the global shortcut on a focused panel uses the same tray
+    # suspension path as Escape, even with no window manager on this Xvfb.
+    panel.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+    d.sync()
+    await pump()
+    shortcut = [d.keysym_to_keycode(sym) for sym in (0xFFE3, 0xFFE9, ord("v"))]
+    for code in shortcut:
+        xtest.fake_input(d, X.KeyPress, code)
+    for code in reversed(shortcut):
+        xtest.fake_input(d, X.KeyRelease, code)
+    d.sync()
+    await pump(0.5)
+    assert panel.get_attributes().map_state == X.IsUnmapped
     await bus.release_name(WATCHER)
     await pump(0.6)
     assert panel.get_attributes().map_state == X.IsViewable
