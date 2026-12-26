@@ -114,9 +114,9 @@ impl State {
             let _ = self.tx.send_blocking(Some(content));
         }
     }
-    fn run(&mut self, stop: UnixStream) -> Result<()> {
+    fn connect() -> Result<(Connection, wayland_client::EventQueue<Self>)> {
         let conn = Connection::connect_to_env()?;
-        let (globals, mut queue) = registry_queue_init::<Self>(&conn)?;
+        let (globals, queue) = registry_queue_init::<Self>(&conn)?;
         let q = queue.handle();
         let seat: WlSeat = globals.bind(&q, 1..=1, ())?;
         if let Ok(manager) = globals.bind::<ExtDataControlManagerV1, _, _>(&q, 1..=1, ()) {
@@ -125,6 +125,10 @@ impl State {
             let manager: ZwlrDataControlManagerV1 = globals.bind(&q, 1..=1, ())?;
             manager.get_data_device(&seat, &q, ());
         }
+        Ok((conn, queue))
+    }
+    fn run(&mut self, stop: UnixStream) -> Result<()> {
+        let (conn, mut queue) = Self::connect()?;
         // Initial offers describe the pre-existing clipboard. Do not request their bytes.
         queue.roundtrip(self)?;
         self.ready = true;
@@ -149,6 +153,25 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// One-shot readback for explicit direct paste. Never insert the result in history.
+pub fn verify(expected: &Content) -> Result<()> {
+    let (_conn, mut queue) = State::connect()?;
+    let (tx, rx) = async_channel::unbounded();
+    let mut state = State {
+        tx,
+        ready: true,
+        finished: false,
+        types: HashMap::new(),
+        active: Arc::new(AtomicBool::new(true)),
+    };
+    queue.roundtrip(&mut state)?;
+    ensure!(
+        !state.finished && rx.len() == 1 && rx.try_recv()?.as_ref() == Some(expected),
+        "剪贴板已变化或读取失败"
+    );
+    Ok(())
 }
 
 fn choose(types: &[String]) -> Option<&'static str> {

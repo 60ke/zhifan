@@ -17,7 +17,7 @@ use gpui_component::{Root, Theme, ThemeMode};
 use std::{sync::Arc, time::Duration};
 use zhifan::History;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 enum Content {
     Text(String),
     Png(Image),
@@ -121,14 +121,33 @@ impl Model {
     }
 }
 
-fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> anyhow::Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
+enum Launch {
+    Panel,
+    History,
+    Summon,
+}
+
+fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyhow::Result<()> {
+    let history = mode == Launch::History;
+    #[cfg(target_os = "linux")]
+    let target = if mode == Launch::Summon {
+        sway::Target::capture()
+    } else {
+        None
+    };
     let index = usize::from(history);
     let previous = model.read(cx).windows[index].clone();
     if let Some((window, weak)) = previous
         && let Some(panel) = weak.upgrade()
         && window
             .update(cx, |_, w, cx| {
-                panel.update(cx, |p, cx| p.present(&query, w, cx))
+                panel.update(cx, |p, cx| {
+                    p.present(&query, w, cx);
+                    #[cfg(target_os = "linux")]
+                    p.arm_sway(target, w, cx);
+                })
             })
             .is_ok()
     {
@@ -170,6 +189,8 @@ fn open(model: Entity<Model>, history: bool, query: String, cx: &mut App) -> any
             "知返"
         });
         let panel = cx.new(|cx| panel::Panel::new(model.clone(), history, side, query, w, cx));
+        #[cfg(target_os = "linux")]
+        panel.update(cx, |p, cx| p.arm_sway(target, w, cx));
         model.update(cx, |m, _| {
             m.windows[index] = Some((w.window_handle(), panel.downgrade()))
         });
@@ -181,10 +202,14 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         return mcp::run();
     }
-    let history = std::env::args().nth(1).as_deref() == Some("--history");
+    let mode = match std::env::args().nth(1).as_deref() {
+        Some("--history") => Launch::History,
+        Some("--summon") => Launch::Summon,
+        _ => Launch::Panel,
+    };
     let path = zhifan::path()?;
     #[cfg(target_os = "linux")]
-    let Some(requests) = instance::acquire(&path, history)? else {
+    let Some(requests) = instance::acquire(&path, mode)? else {
         return Ok(());
     };
     let db = History::open(rusqlite::Connection::open(path)?)?;
@@ -276,10 +301,10 @@ fn main() -> anyhow::Result<()> {
         {
             let model = model.clone();
             cx.spawn(async move |cx| {
-                while let Ok(history) = requests.recv().await {
+                while let Ok(request) = requests.recv().await {
                     if cx
                         .update(|cx| {
-                            if let Err(e) = open(model.clone(), history, String::new(), cx) {
+                            if let Err(e) = open(model.clone(), request, String::new(), cx) {
                                 eprintln!("无法打开知返: {e}");
                             }
                         })
@@ -291,10 +316,21 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
         }
-        if let Err(e) = open(model.clone(), false, String::new(), cx) {
+        if let Err(e) = open(
+            model.clone(),
+            if mode == Launch::Summon {
+                mode
+            } else {
+                Launch::Panel
+            },
+            String::new(),
+            cx,
+        ) {
             eprintln!("{e:#}");
             cx.quit()
-        } else if history && let Err(e) = open(model, true, String::new(), cx) {
+        } else if mode == Launch::History
+            && let Err(e) = open(model, Launch::History, String::new(), cx)
+        {
             eprintln!("{e:#}")
         }
     });

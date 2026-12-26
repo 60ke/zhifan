@@ -37,7 +37,8 @@ cargo run --locked
 - 同一数据目录只启动一个图形进程。再次运行 `zhifan` 可唤起已有面板，`zhifan --history` 打开或聚焦历史窗口。MCP 进程独立。
 - 检测到可用的 StatusNotifierItem 托盘时，主面板显示「收起」。收起后维持原有记录状态，可以通过 B0 托盘图标恢复面板、打开历史、暂停或开启记录、退出。没有托盘时「×」关闭窗口，所有窗口关闭后应用退出。设置中可随时退出应用。
 - 原生 Wayland 会话需要合成器支持 ext-data-control-v1 或 wlr-data-control。开启记录时建立独立连接，忽略初始内容和鼠标划选，暂停后断开。会跳过带有部分密码管理器提示的内容，仍需主动保护敏感数据。缺少协议时会停止记录并提示。
-- Sway 上使用当前会话的 IPC 仅调整知返快捷面板，独立历史窗口由桌面管理。其他 Wayland 合成器可能覆盖位置和尺寸。可将桌面快捷键绑定到 `zhifan` 命令。Wayland 需要手动粘贴，不会模拟输入。
+- Sway 上使用当前会话的 IPC 仅调整知返快捷面板，独立历史窗口由桌面管理。其他 Wayland 合成器可能覆盖位置和尺寸。Sway 可将自选快捷键绑定到 `zhifan --summon`，例如 `bindsym Ctrl+Mod1+v exec zhifan --summon`。普通启动、托盘和历史窗口仅复制。
+- Sway 直接粘贴默认关闭，需在设置中单独启用。只在通过 `--summon` 唤醒并主动选择记录后生效。知返收起面板，核对原窗口的容器和进程、剪贴板回读内容，再通过虚拟键盘协议发送 Ctrl+V。需桌面允许该协议，目标应用需支持 Ctrl+V。检查失败时手动粘贴。焦点检查与键盘事件无法原子执行，操作期间请勿切换窗口。其他 Wayland 桌面仍需手动粘贴。
 
 ### 构建 Debian 包
 
@@ -88,10 +89,12 @@ Linux X11 虚拟桌面验证了文本采集、标签、搜索、小型 PNG 回�
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
+# 直接粘贴目标为两个 GTK 3 输入框，需要 python3-gi 和 gir1.2-gtk-3.0
+ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/sway_paste.py target/debug/zhifan
 ```
 
 ## English
 
-Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Native Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. On X11, use Ctrl+Alt+V to summon the panel. Direct paste via Ctrl+V is opt-in and needs XTEST. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Edge and size changes may require a restart. No migration yet.
+Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Native Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. On X11, use Ctrl+Alt+V to summon the panel. Direct paste via Ctrl+V is opt-in and needs XTEST. On Sway, bind a shortcut to `zhifan --summon` and opt in separately for direct paste. Other Wayland desktops require manual paste. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Edge and size changes may require a restart. No migration yet.
 
 Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants.

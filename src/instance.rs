@@ -1,5 +1,6 @@
 // One graphical client per data directory. MCP clients never take this lock.
 // The datagram protocol carries only a window choice, never clipboard data or input events.
+use super::Launch;
 use anyhow::{Result, ensure};
 use std::{
     fs::{File, TryLockError},
@@ -11,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-pub fn acquire(database: &Path, history: bool) -> Result<Option<async_channel::Receiver<bool>>> {
+pub fn acquire(database: &Path, mode: Launch) -> Result<Option<async_channel::Receiver<Launch>>> {
     let lock = File::options()
         .read(true)
         .write(true)
@@ -24,7 +25,7 @@ pub fn acquire(database: &Path, history: bool) -> Result<Option<async_channel::R
             let client = UnixDatagram::unbound()?;
             client.set_write_timeout(Some(Duration::from_millis(200)))?;
             for retry in 0..10 {
-                match client.send_to(&[u8::from(history)], &path) {
+                match client.send_to(&[mode as u8], &path) {
                     Ok(_) => return Ok(None),
                     Err(e) if retry == 9 => return Err(e.into()),
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
@@ -46,7 +47,13 @@ pub fn acquire(database: &Path, history: bool) -> Result<Option<async_channel::R
         let _lock = lock;
         let mut message = [0; 2];
         while let Ok(size) = socket.recv(&mut message) {
-            if size == 1 && message[0] <= 1 && tx.send_blocking(message[0] == 1).is_err() {
+            let mode = match &message[..size] {
+                [0] => Launch::Panel,
+                [1] => Launch::History,
+                [2] => Launch::Summon,
+                _ => continue,
+            };
+            if tx.send_blocking(mode).is_err() {
                 break;
             }
         }

@@ -57,6 +57,8 @@ pub struct Panel {
     #[cfg(target_os = "linux")]
     desktop: Option<crate::desktop::Desktop>,
     #[cfg(target_os = "linux")]
+    sway_target: Option<sway::Target>,
+    #[cfg(target_os = "linux")]
     _tray: Option<Task<()>>,
     tray_ready: bool,
     hidden: bool,
@@ -96,14 +98,21 @@ impl Panel {
         focus.focus(w);
         #[cfg(target_os = "linux")]
         cx.observe_window_activation(w, |p, w, _| {
-            if !w.is_window_active()
-                && let Some(d) = &mut p.desktop
-            {
-                d.cancel();
+            if !w.is_window_active() {
+                // Sway may queue a leave while moving a scratchpad window back.
+                // Invalidate the target unless the compositor already confirms focus.
+                if p.sway_target.is_some() && !sway::panel_focused() {
+                    p.sway_target = None;
+                }
+                if let Some(d) = &mut p.desktop {
+                    d.cancel();
+                }
             }
         })
         .detach();
         let mut p = Self {
+            #[cfg(target_os = "linux")]
+            sway_target: None,
             #[cfg(target_os = "linux")]
             desktop: if history {
                 None
@@ -156,8 +165,33 @@ impl Panel {
         p.refresh(cx);
         p
     }
+    #[cfg(target_os = "linux")]
+    pub fn arm_sway(
+        &mut self,
+        target: Option<sway::Target>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sway_target =
+            target.filter(|_| !self.history && !self.settings && self.editing.is_none());
+        if self.sway_target.is_some() {
+            self.focus.focus(w);
+            self.message = if self.model.read(cx).db.setting("sway_paste").as_deref() == Some("on")
+            {
+                "回车粘贴"
+            } else {
+                "回车复制"
+            }
+            .into();
+            cx.notify();
+        }
+    }
     pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.hidden = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.sway_target = None;
+        }
         if self.history && !query.is_empty() && self.editing.is_none() {
             self.search
                 .update(cx, |s, cx| s.set_value(query.to_owned(), w, cx));
@@ -262,6 +296,37 @@ impl Panel {
                 return;
             }
             self.hide(w);
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(target) = self.sway_target.take() {
+            let paste =
+                copy && self.model.read(cx).db.setting("sway_paste").as_deref() == Some("on");
+            if let Err(e) = target.leave_panel() {
+                if copy {
+                    self.message = format!("已复制，请手动粘贴 · {e}");
+                    self.present("", w, cx);
+                }
+                return;
+            }
+            self.hidden = true;
+            if paste && let Some(expected) = self.model.read(cx).last.clone() {
+                cx.spawn_in(w, async move |weak, cx| {
+                    Timer::after(Duration::from_millis(85)).await;
+                    let result = cx
+                        .background_spawn(async move { target.paste(expected) })
+                        .await;
+                    if let Err(e) = result {
+                        let _ = weak.update_in(cx, |p, w, cx| {
+                            if p.hidden {
+                                p.message = format!("已复制，请手动粘贴 · {e}");
+                                p.present("", w, cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
             return;
         }
         if !copy {
@@ -384,10 +449,21 @@ impl Panel {
             }
             Record => model.update(cx, |m, cx| m.toggle(cx)),
             ShowHistory => {
-                open(model, true, self.search.read(cx).value().to_string(), cx)?;
+                open(
+                    model,
+                    Launch::History,
+                    self.search.read(cx).value().to_string(),
+                    cx,
+                )?;
                 return Ok(());
             }
-            Settings => self.settings = true,
+            Settings => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.sway_target = None;
+                }
+                self.settings = true
+            }
             Filter(filter) => {
                 self.filter = filter;
                 self.selected = 0;
@@ -679,15 +755,20 @@ impl Render for Panel {
             }
             #[cfg(target_os = "linux")]
             if !self.history {
-                let enabled = m.db.setting("paste").as_deref() == Some("on");
-                page = page.child(if self.desktop.is_some() {
-                    line().child("Ctrl+Alt+V 唤醒").child(btn(
+                let (key, label) = if self.desktop.is_some() {
+                    ("paste", "Ctrl+Alt+V 唤醒")
+                } else {
+                    ("sway_paste", "Sway · zhifan --summon")
+                };
+                let enabled = m.db.setting(key).as_deref() == Some("on");
+                page = page.child(if self.desktop.is_some() || sway::available() {
+                    line().flex_wrap().child(label).child(btn(
                         if enabled {
                             "关闭直接粘贴"
                         } else {
                             "启用直接粘贴"
                         },
-                        Set("paste", if enabled { "off" } else { "on" }),
+                        Set(key, if enabled { "off" } else { "on" }),
                     ))
                 } else {
                     line().child("快捷键不可用 · 手动复制")
