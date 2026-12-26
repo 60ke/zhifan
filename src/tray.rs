@@ -1,5 +1,5 @@
 // StatusNotifierItem and D-Bus menu. All GPUI mutations run on its foreground executor.
-use super::{Model, panel::Panel};
+use super::{Model, RecordAction, Session, panel::Panel, recording::LIMITS};
 use async_channel::Sender;
 use gpui::{Context, Entity, Task, Window};
 use ksni::{MenuItem, TrayMethods, menu::StandardItem};
@@ -9,14 +9,14 @@ pub enum Event {
     Available(bool),
     Show,
     History,
-    Toggle,
-    Recording(bool),
+    Record(RecordAction),
+    Recording(Session),
     Quit,
 }
 
 struct Tray {
     tx: Sender<Event>,
-    recording: bool,
+    recording: Session,
 }
 
 impl Tray {
@@ -38,12 +38,7 @@ impl ksni::Tray for Tray {
         "zhifan".into()
     }
     fn title(&self) -> String {
-        if self.recording {
-            "知返 · 记录中"
-        } else {
-            "知返 · 已暂停"
-        }
-        .into()
+        format!("知返 · {}", self.recording.label())
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![ksni::Icon {
@@ -56,20 +51,38 @@ impl ksni::Tray for Tray {
         self.emit(Event::Show)
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
+        let mut menu = vec![
             Self::action("打开知返", Event::Show),
             Self::action("全部历史", Event::History),
             Self::action(
-                if self.recording {
+                if self.recording.active() {
                     "暂停记录"
                 } else {
                     "开启记录"
                 },
-                Event::Toggle,
+                Event::Record(self.recording.button()),
             ),
-            MenuItem::Separator,
-            Self::action("退出知返", Event::Quit),
-        ]
+        ];
+        if !self.recording.active() {
+            menu.extend(LIMITS.map(|(minutes, label)| {
+                Self::action(
+                    &format!("只记录 {label}"),
+                    Event::Record(RecordAction::Minutes(minutes)),
+                )
+            }));
+        } else if let Some(end) = self.recording.end_time() {
+            menu.push(
+                StandardItem {
+                    label: format!("{end} 自动暂停"),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        menu.push(MenuItem::Separator);
+        menu.push(Self::action("退出知返", Event::Quit));
+        menu
     }
     fn watcher_online(&self) {
         self.emit(Event::Available(true));

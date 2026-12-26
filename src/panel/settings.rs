@@ -408,13 +408,7 @@ impl Panel {
                     )
                 })
                 .child(div().flex_1())
-                .when(!narrow, |s| {
-                    s.child(help(if m.recording {
-                        "● 正在记录"
-                    } else {
-                        "已暂停记录"
-                    }))
-                })
+                .when(!narrow, |s| s.child(help(&m.recording.label())))
                 .child(btn(if narrow { "退出" } else { "退出知返" }, Quit).text_color(rgb(muted))),
         );
         if !msg.is_empty() {
@@ -514,9 +508,31 @@ impl Panel {
         };
         let recording = || {
             let recent = db.setting("repeat").as_deref() == Some("recent");
+            let controls = row()
+                .child(label("自动记录"))
+                .child(link(
+                    if m.recording.active() {
+                        "暂停记录"
+                    } else {
+                        "开启记录"
+                    },
+                    Record(m.recording.button()),
+                ))
+                .when(!m.recording.active(), |s| {
+                    s.child(help("只记录")).children(
+                        recording::LIMITS
+                            .map(|(n, label)| link(label, Record(RecordAction::Minutes(n)))),
+                    )
+                });
+            let notice = match m.recording.end_time() {
+                Some(end) => {
+                    format!("{end} 自动暂停。文本和 PNG 明文保存在本机，复制密码前请暂停。")
+                }
+                None => "仅本次运行有效。文本和 PNG 明文保存在本机，复制密码前请暂停。".into(),
+            };
             let mut area=group("记录与粘贴")
-                .child(row().child(label("自动记录")).child(link(if m.recording{"暂停记录"}else{"开启记录"},Record)))
-                .child(help("仅本次运行有效。复制的文本和 PNG 将明文保存在本机，复制密码前请暂停。"))
+                .child(controls)
+                .child(help(&notice))
                 .child(options("重复内容","repeat",&[("new","新增记录"),("recent","移到最前")]))
                 .when(recent,|s|s.child(help("检查最近 100 条，更新时间并重新计算保留天数。已共享文本会显示新时间，共享截止时间不变。")));
             if let Some((key, shortcut)) = self.paste_option(cx) {

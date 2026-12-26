@@ -1,6 +1,6 @@
 // A recording session owns its own Wayland connection. Dropping it wakes the
 // worker even when the clipboard is idle. No primary-selection reads.
-use super::{Content, Model};
+use super::{Content, Model, Session};
 use anyhow::{Result, ensure};
 use gpui::{Context, Image, ImageFormat, Task};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -41,7 +41,7 @@ impl Drop for Watch {
     }
 }
 
-pub fn start(cx: &mut Context<Model>) -> Result<Watch> {
+pub fn start(recording: Session, cx: &mut Context<Model>) -> Result<Watch> {
     let (cancel, stop) = UnixStream::pair()?;
     let active = Arc::new(AtomicBool::new(true));
     let enabled = active.clone();
@@ -50,6 +50,7 @@ pub fn start(cx: &mut Context<Model>) -> Result<Watch> {
         .name("clipboard-wayland".into())
         .spawn(move || {
             let mut state = State {
+                recording,
                 active: enabled,
                 tx,
                 ready: false,
@@ -73,7 +74,11 @@ pub fn start(cx: &mut Context<Model>) -> Result<Watch> {
             return;
         }
         let _ = weak.update(cx, |m, cx| {
-            m.recording = false;
+            if m.expire_recording(cx) {
+                return;
+            }
+            m.recording = Session::Paused;
+            m.last = None;
             m.status = "后台读取不可用 · 可手动保存".into();
             cx.notify();
         });
@@ -86,6 +91,7 @@ pub fn start(cx: &mut Context<Model>) -> Result<Watch> {
 }
 
 struct State {
+    recording: Session,
     active: Arc<AtomicBool>,
     tx: async_channel::Sender<Option<Content>>,
     ready: bool,
@@ -96,7 +102,7 @@ struct State {
 impl State {
     fn selection(&mut self, id: u32, conn: &Connection, request: impl FnOnce(String, &UnixStream)) {
         let types = self.types.remove(&id).unwrap_or_default();
-        if !self.ready || !self.active.load(Ordering::Acquire) {
+        if !self.ready || self.recording.expired() || !self.active.load(Ordering::Acquire) {
             return;
         }
         let Some(mime) = choose(&types) else {
@@ -109,6 +115,7 @@ impl State {
         drop(writer);
         if conn.flush().is_ok()
             && let Ok(content) = receive(reader, mime)
+            && !self.recording.expired()
             && self.active.load(Ordering::Acquire)
         {
             let _ = self.tx.send_blocking(Some(content));
@@ -160,6 +167,7 @@ pub fn verify(expected: &Content) -> Result<()> {
     let (_conn, mut queue) = State::connect()?;
     let (tx, rx) = async_channel::unbounded();
     let mut state = State {
+        recording: Session::Continuous,
         tx,
         ready: true,
         finished: false,
@@ -357,6 +365,7 @@ mod tests {
     fn paused_transfer_is_never_requested() {
         let (tx, _rx) = async_channel::bounded(1);
         let mut state = State {
+            recording: Session::Continuous,
             tx,
             active: Arc::new(AtomicBool::new(true)),
             ready: true,

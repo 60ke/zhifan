@@ -6,6 +6,8 @@ mod instance;
 mod mcp;
 mod output;
 mod panel;
+mod recording;
+use recording::{Action as RecordAction, Session};
 #[cfg(target_os = "linux")]
 mod sway;
 #[cfg(target_os = "linux")]
@@ -61,20 +63,33 @@ struct Model {
     windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
     output: output::ImageWriter,
     db: History,
-    recording: bool,
+    recording: Session,
     last: Option<Content>,
     icon: Arc<Image>,
     status: String,
 }
 impl Model {
-    fn toggle(&mut self, cx: &mut Context<Self>) {
+    fn expire_recording(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.recording.expired() {
+            return false;
+        }
+        self.set_recording(RecordAction::Pause, cx);
+        self.status = "限时记录已结束".into();
+        true
+    }
+
+    fn set_recording(&mut self, action: RecordAction, cx: &mut Context<Self>) {
+        let next = self.recording.next(action);
+        if next == self.recording {
+            return;
+        }
         self.status.clear();
         self.last = None;
-        self.recording = !self.recording;
+        self.recording = next;
         cx.notify();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            self.revision = if self.recording {
+            self.revision = if self.recording.active() {
                 zhifan_native::revision().map(|n| n as u64)
             } else {
                 None
@@ -87,32 +102,32 @@ impl Model {
         }
         #[cfg(target_os = "linux")]
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            if self.recording {
-                match wayland::start(cx) {
+            if self.recording.active() {
+                match wayland::start(self.recording, cx) {
                     Ok(watch) => self.wayland = Some(watch),
                     Err(e) => {
-                        self.recording = false;
+                        self.recording = Session::Paused;
                         self.status = e.to_string();
                     }
                 }
             }
-        } else if self.recording {
-            match x11_capture::Watch::start(cx) {
+        } else if self.recording.active() {
+            match x11_capture::Watch::start(self.recording, cx) {
                 Ok(watch) => self.x11 = Some(watch),
                 Err(e) => {
-                    self.recording = false;
+                    self.recording = Session::Paused;
                     self.status = e.to_string();
                 }
             }
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        if self.recording {
+        if self.recording.active() {
             self.last = read(cx);
         }
     }
     #[cfg(not(target_os = "linux"))]
     fn poll(&mut self, cx: &mut Context<Self>) {
-        if !self.recording {
+        if !self.recording.active() {
             return;
         }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -120,6 +135,12 @@ impl Model {
             let Some(seq) = zhifan_native::revision() else {
                 return;
             };
+            // If startup could not read a sequence, establish a baseline
+            // on the first successful poll without saving pre-session data.
+            if self.revision.is_none() {
+                self.revision = Some(seq as u64);
+                return;
+            }
             if self.revision == Some(seq as u64)
                 || !zhifan_native::allows_history()
                 || zhifan_native::revision() != Some(seq)
@@ -136,7 +157,7 @@ impl Model {
         self.capture(read(cx), cx);
     }
     fn capture(&mut self, value: Option<Content>, cx: &mut Context<Self>) {
-        if !self.recording || self.last == value {
+        if self.expire_recording(cx) || !self.recording.active() || self.last == value {
             return;
         }
         if let Some(content) = &value {
@@ -148,7 +169,8 @@ impl Model {
                 Ok(_) => self.status.clear(),
                 Err(e) => {
                     self.status = e.to_string();
-                    self.recording = false;
+                    self.recording = Session::Paused;
+                    self.last = None;
                     #[cfg(target_os = "linux")]
                     {
                         self.wayland = None;
@@ -158,7 +180,9 @@ impl Model {
             }
             cx.notify()
         }
-        self.last = value;
+        if self.recording.active() {
+            self.last = value;
+        }
     }
     fn theme(&self) -> usize {
         match self.db.setting("theme").as_deref() {
@@ -329,6 +353,7 @@ fn main() -> anyhow::Result<()> {
                 loop {
                     Timer::after(Duration::from_millis(delay)).await;
                     let Ok(next) = weak.update(cx, |m: &mut Model, cx| {
+                        m.expire_recording(cx);
                         #[cfg(not(target_os = "linux"))]
                         m.poll(cx);
                         if matches!(m.db.clear_expired_shares(), Ok(1..)) {
@@ -339,7 +364,7 @@ fn main() -> anyhow::Result<()> {
                         {
                             cx.notify();
                         }
-                        if cfg!(target_os = "linux") || !m.recording {
+                        if cfg!(target_os = "linux") || !m.recording.active() {
                             1000
                         } else {
                             500
@@ -389,7 +414,7 @@ fn main() -> anyhow::Result<()> {
                 windows: Default::default(),
                 output: Default::default(),
                 db,
-                recording: false,
+                recording: Session::Paused,
                 last: None,
                 status: String::new(),
                 icon: Arc::new(Image::from_bytes(

@@ -8,6 +8,8 @@
 
 [筛选结果](runtime-results.png)中的第 3 条记录位于[完整历史](runtime-location.png)的第 10 条。[底部紧凑面板](runtime-compact-search.png)同样支持定位与预览。三张图均来自 Linux X11 实测，使用示例数据。
 
+[限时记录设置](runtime-timed-settings.png)和[侧栏显示结束时间](runtime-timed-panel.png)来自浮岛主题的 Linux X11 实测。
+
 ## 初选
 
 - [纸色](paper.png)

@@ -27,8 +27,10 @@ cargo run --locked
 ```
 
 - 每次启动默认暂停。点「开启记录」后再复制。忽略开启时已有内容和连续相同内容。连续快速复制仍可能漏记。支持非空文本（至多 256 KiB）与 PNG（至多 8 MiB、1200 万像素）。
+- 临时收集资料时，在[设置的「记录与粘贴」](design/runtime-timed-settings.png)里直接点「1 分钟」「15 分钟」或「1 小时」即可开始限时记录。Linux 托盘中也可以点「只记录…」。[面板](design/runtime-timed-panel.png)显示本地结束时间，可随时提前暂停。限时和普通记录只能在暂停时开启。
+- 到期或提前暂停后，需要手动重新开启，重启应用也会保持暂停。限时只控制自动采集，不清除已保存的内容。到期时仍未送达的剪贴板数据不会补记。系统时间向前调整可能导致提前结束。
 - Linux 在 `$XDG_DATA_HOME/zhifan/history.db`（默认 `~/.local/share/zhifan/history.db`）明文保存，暂停后仍保留历史。默认永久保留，无法可靠识别敏感信息，复制密码前请暂停。
-- 自动记录会检查来源应用提供的隐私标记。X11 和 Wayland 识别部分 KDE、KeePassXC 标记，macOS 检查隐藏、临时及自动生成等粘贴板类型，Windows 检查禁止监控及禁止进入历史的格式。来源应用可能不提供标记，剪贴板也可能在读取期间变化。X11 无法取得格式列表时会跳过本次采集。「手动保存」是主动操作，暂停时仍可用，也不会过滤上述标记。
+- 自动记录会检查来源应用提供的隐私标记。X11 和 Wayland 识别部分 KDE、KeePassXC 标记，macOS 检查隐藏、临时及自动生成等粘贴板类型，Windows 检查禁止监控及禁止进入历史的格式。来源应用可能不提供标记，剪贴板也可能在读取期间变化。X11 无法取得格式列表时会跳过本次采集。X11 在识别出隐私标记后，会忽略该来源窗口的后续轮询，直到检测到剪贴板所有权重新声明或发生变化。缺少 XFixes 时，可能要等到切换来源窗口才恢复该来源的采集。「手动保存」是主动操作，暂停时仍可用，也不会过滤上述标记。
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
 - 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。也可以[组合标签和关键词](#搜索正文与标签)。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
 - 在[筛选结果](design/runtime-results.png)点「定位」，或在列表和预览中按 L，可在当前窗口的[完整历史](design/runtime-location.png)查看同一条记录前后的内容。定位不会写入剪贴板。按 Esc 或点「返回结果」可恢复关键词、收藏和类型条件，并重新选中原记录。新搜索会结束定位。原记录已删除或不再匹配时，请先重新选择再按回车。
@@ -230,6 +232,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan x11
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
@@ -243,6 +246,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
+ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan wayland
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/manual.py target/debug/zhifan
 # 独立 Xvfb 中启动单个 800×600 嵌套合成器。按测试目标选 kwin 或 mutter
 ZHIFAN_TEST_DISPLAY="$DISPLAY" ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/nested.py target/debug/zhifan kwin

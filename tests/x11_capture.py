@@ -37,6 +37,8 @@ class Owner:
         self.payload = png(128)
         assert len(self.payload) < 240000
         self.kind = self.image
+        self.private = False
+        self.hint = self.d.intern_atom("x-kde-passwordManagerHint")
         self.requests = 0
         self.reads = 0
         self.stall = False
@@ -54,7 +56,10 @@ class Owner:
             self.requests += 1
             prop = e.property
             if e.target == self.targets:
-                e.requestor.change_property(prop, Xatom.ATOM, 32, [self.targets, self.kind])
+                targets = [self.targets, self.kind]
+                if self.private:
+                    targets.append(self.hint)
+                e.requestor.change_property(prop, Xatom.ATOM, 32, targets)
             elif e.target == self.kind:
                 self.reads += 1
                 if self.stall:
@@ -131,8 +136,18 @@ async def test(bus, watcher, path, app):
         assert owner.requests == previous and len(clips()) == 2
         owner.stall = False
         owner.payload = b"while paused"
+        owner.private = True
+        reads = owner.reads
         await choose("开启记录")
-        assert len(clips()) == 2 and workers() == 1
+        assert owner.requests > previous and owner.reads == reads
+        owner.private = False  # same selection, privacy hint vanishes on retry
+        await asyncio.sleep(1.4)
+        assert len(clips()) == 2 and workers() == 1 and owner.reads == reads
+        owner.payload = b"new public selection"
+        owner.claim()
+        await asyncio.sleep(0.65)
+        assert clips()[-1] == ("new public selection",), clips()
+        print("Existing private selection never read after hint removal, new claim OK")
         data = png()
         for mime, payload in [("UTF8_STRING", b"x"*300000), ("image/png", data)]:
             proc = await asyncio.create_subprocess_exec(
@@ -142,7 +157,7 @@ async def test(bus, watcher, path, app):
             assert proc.returncode == 0
             await asyncio.sleep(0.8)
         with sqlite3.connect(path) as db:
-            assert len(clips()) == 3, clips()
+            assert len(clips()) == 4, clips()
             assert db.execute("SELECT png FROM images ORDER BY id DESC LIMIT 1").fetchone() == (data,)
         await choose("退出知返")
         assert await asyncio.wait_for(app.wait(), 4) == 0

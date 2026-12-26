@@ -27,7 +27,7 @@ enum Command {
     Settings,
     Section(settings::Tab),
     SaveClipboard,
-    Record,
+    Record(RecordAction),
     Close,
     Quit,
     Back,
@@ -559,8 +559,8 @@ impl Panel {
             Event::History => {
                 self.act(ShowHistory, w, cx);
             }
-            Event::Toggle => {
-                self.act(Record, w, cx);
+            Event::Record(action) => {
+                self.act(Record(action), w, cx);
             }
             Event::Quit => self.request_quit(cx),
             Event::Recording(_) => {}
@@ -1026,12 +1026,12 @@ impl Panel {
                 self.target = 0.;
                 self.offset = 0.;
                 model.update(cx, |m, _| {
-                    if m.recording {
+                    if m.recording.active() {
                         m.last = Some(content);
                     }
                 });
             }
-            Record => model.update(cx, |m, cx| m.toggle(cx)),
+            Record(action) => model.update(cx, |m, cx| m.set_recording(action, cx)),
             ShowHistory => {
                 open(
                     model,
@@ -1979,16 +1979,16 @@ impl Render for Panel {
             .when(self.recoverable[usize::from(self.history)], |s| {
                 s.child(btn("恢复草稿", Recover).text_color(rgb(accent)))
             })
-            .when(!m.recording && !compact, |s| {
+            .when(!m.recording.active() && !compact, |s| {
                 s.child(btn("手动保存", SaveClipboard))
             })
             .child(btn(
-                if m.recording {
-                    "暂停"
-                } else {
-                    "开启记录"
+                &match m.recording.end_time() {
+                    Some(end) => format!("至 {end} · 暂停"),
+                    None if m.recording.active() => "暂停".into(),
+                    None => "开启记录".into(),
                 },
-                Record,
+                Record(m.recording.button()),
             ))
             .child(btn("设置", Settings))
             .child(btn(if self.tray_ready { "收起" } else { "×" }, Close));
@@ -2007,7 +2007,9 @@ impl Render for Panel {
             root = root.child(
                 line()
                     .child(tabs())
-                    .when(!m.recording, |s| s.child(btn("手动保存", SaveClipboard)))
+                    .when(!m.recording.active(), |s| {
+                        s.child(btn("手动保存", SaveClipboard))
+                    })
                     .child(div().flex_1().min_w_0().truncate().child(msg.clone())),
             )
         }
@@ -2081,7 +2083,7 @@ impl Render for Panel {
                         } else {
                             "文本与 PNG 将明文保存在本机"
                         })
-                        .when(m.recording && self.searching.is_none(), |s| {
+                        .when(m.recording.active() && self.searching.is_none(), |s| {
                             s.child(btn("保存当前剪贴板", SaveClipboard))
                         }),
                 )

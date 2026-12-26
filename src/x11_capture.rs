@@ -1,6 +1,6 @@
 //! X11 clipboard transfers run off the UI thread. One session owns its
 //! selection listener, requestor, cancellation socket and bounded delivery queue.
-use super::{Content, Model};
+use super::{Content, Model, Session};
 use anyhow::{Result, ensure};
 use gpui::{Context, Image, ImageFormat, Task};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -35,13 +35,13 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn start(cx: &mut Context<Model>) -> Result<Self> {
+    pub fn start(session: Session, cx: &mut Context<Model>) -> Result<Self> {
         let (cancel, stop) = UnixStream::pair()?;
         let (tx, rx) = async_channel::bounded(2);
         std::thread::Builder::new()
             .name("clipboard-x11".into())
             .spawn(move || {
-                if let Err(err) = monitor(stop, tx) {
+                if let Err(err) = monitor(stop, tx, session) {
                     eprintln!("X11 clipboard: {err}");
                 }
             })?;
@@ -49,7 +49,7 @@ impl Watch {
             while let Ok((initial, content)) = rx.recv().await {
                 if weak
                     .update(cx, |m, cx| {
-                        if m.recording && m.x11.is_some() {
+                        if m.recording == session && !m.expire_recording(cx) && m.x11.is_some() {
                             if initial {
                                 m.last = Some(content);
                             } else {
@@ -63,7 +63,11 @@ impl Watch {
                 }
             }
             let _ = weak.update(cx, |m, cx| {
-                m.recording = false;
+                if m.recording != session || m.expire_recording(cx) {
+                    return;
+                }
+                m.recording = Session::Paused;
+                m.last = None;
                 m.status = "X11 后台读取不可用 · 可手动保存".into();
                 cx.notify();
             });
@@ -88,23 +92,31 @@ fn subscribe(ctx: &Selection) -> Result<()> {
     Ok(())
 }
 
-fn monitor(stop: UnixStream, tx: async_channel::Sender<(bool, Content)>) -> Result<()> {
+fn monitor(
+    stop: UnixStream,
+    tx: async_channel::Sender<(bool, Content)>,
+    session: Session,
+) -> Result<()> {
     let listener = Selection::new(None)?;
     let events = subscribe(&listener).is_ok();
     let mut reader = Reader::new(&listener, &stop)?;
     let mut initial = true;
     let mut png_owner = None;
+    let mut private_owner = None;
     let mut notified = false;
-    while !tx.is_closed() {
+    while !tx.is_closed() && !session.expired() {
         let owner = listener
             .connection
             .get_selection_owner(listener.atoms.clipboard)?
             .reply()?
             .owner;
+        if notified || private_owner != Some(owner) {
+            private_owner = None;
+        }
         if owner == 0 {
             png_owner = None;
             initial = false;
-        } else {
+        } else if private_owner.is_none() {
             // Owners that replace text without claiming the selection (Tk)
             // need a periodic check. For PNG, don't pull megabytes repeatedly.
             let skip_png = events && (initial || (!notified && png_owner == Some(owner)));
@@ -135,9 +147,16 @@ fn monitor(stop: UnixStream, tx: async_channel::Sender<(bool, Content)>) -> Resu
                     png_owner = Some(owner);
                     initial = false;
                 }
-                Ok(Sample::Ignore) => {
+                Ok(Sample::Private) => {
+                    // Sticky for this ownership period: even if TARGETS later
+                    // drops the hint, never request these bytes on a retry.
+                    private_owner = Some(owner);
                     png_owner = None;
-                    initial = false;
+                }
+                Ok(Sample::Ignore) => {
+                    // An unsupported initial offer is not a baseline.
+                    // A later retry on the same owner must not backfill it.
+                    png_owner = None;
                 }
                 Err(_) => {
                     if tx.is_closed() {
@@ -194,6 +213,7 @@ fn changed(listener: &Selection) -> Result<bool> {
 }
 
 enum Sample {
+    Private,
     Ignore,
     SkippedPng,
     Value(Content),
@@ -314,7 +334,7 @@ impl<'a> Reader<'a> {
         );
         let offered: Vec<_> = targets.value32().unwrap().collect();
         if offered.len() >= 128 || self.private.iter().any(|t| offered.contains(t)) {
-            return Ok(Sample::Ignore);
+            return Ok(Sample::Private);
         }
         let Some(&target) = self.formats.iter().find(|t| offered.contains(t)) else {
             return Ok(Sample::Ignore);
