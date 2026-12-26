@@ -121,7 +121,7 @@ async def exercise(bus, watcher, app, path):
     print("16/16 background clips recorded, latest PNG selected on wake")
 
 
-async def main():
+async def main(scenario=exercise):
     if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
         sys.exit("Requires a private Xvfb display")
     bus = await MessageBus().connect()
@@ -143,7 +143,7 @@ async def main():
         env.pop("WAYLAND_DISPLAY", None)
         app = await asyncio.create_subprocess_exec(sys.argv[1], env=env)
         try:
-            await asyncio.wait_for(exercise(bus, watcher, app, path), 65)
+            await asyncio.wait_for(scenario(bus, watcher, app, path), 65)
         finally:
             if app.returncode is None:
                 app.terminate()

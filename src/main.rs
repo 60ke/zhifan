@@ -63,12 +63,32 @@ struct Model {
     windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
     output: output::ImageWriter,
     db: History,
+    version: Option<i64>,
     recording: Session,
     last: Option<Content>,
     icon: Arc<Image>,
     status: String,
 }
 impl Model {
+    // Compare PRAGMA data_version only on the connection that produced it.
+    // On wake, a failed check must also invalidate the cached selection.
+    fn sync_external(&mut self, cx: &mut Context<Self>) -> bool {
+        let current = self.db.data_version().ok();
+        if current.is_some() && current == self.version {
+            return false;
+        }
+        self.version = current;
+        cx.notify();
+        true
+    }
+
+    fn has_visible_panel(&self, cx: &App) -> bool {
+        self.windows
+            .iter()
+            .flatten()
+            .any(|(_, weak)| weak.upgrade().is_some_and(|panel| !panel.read(cx).hidden))
+    }
+
     fn expire_recording(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.recording.expired() {
             return false;
@@ -392,7 +412,6 @@ fn main() -> anyhow::Result<()> {
             // must still work while paused, independently of the clipboard owner.
             cx.spawn(async move |weak, cx| {
                 let mut delay = 500;
-                let mut version = None;
                 loop {
                     Timer::after(Duration::from_millis(delay)).await;
                     let Ok(next) = weak.update(cx, |m: &mut Model, cx| {
@@ -402,10 +421,10 @@ fn main() -> anyhow::Result<()> {
                         if matches!(m.db.clear_expired_shares(), Ok(1..)) {
                             cx.notify();
                         }
-                        if let Ok(current) = m.db.data_version()
-                            && version.replace(current) != Some(current)
-                        {
-                            cx.notify();
+                        // A hidden panel checks synchronously when it wakes. Keep
+                        // recording deadlines and share expiry independent of visibility.
+                        if m.has_visible_panel(cx) {
+                            m.sync_external(cx);
                         }
                         if cfg!(target_os = "linux") || !m.recording.active() {
                             1000
@@ -456,6 +475,7 @@ fn main() -> anyhow::Result<()> {
                 x11: None,
                 windows: Default::default(),
                 output: Default::default(),
+                version: db.data_version().ok(),
                 db,
                 recording: Session::Paused,
                 last: None,

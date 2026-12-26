@@ -200,6 +200,7 @@ impl PendingView {
 struct SearchTask {
     _alive: Arc<()>,
     accept_list_keys: bool,
+    waking: bool,
     moves: Vec<ListMove>,
     view: Option<PendingView>,
     submit: Option<(std::time::Instant, FocusHandle)>,
@@ -267,7 +268,7 @@ pub struct Panel {
     #[cfg(target_os = "linux")]
     _tray: Option<Task<()>>,
     tray_ready: bool,
-    hidden: bool,
+    pub(super) hidden: bool,
     refresh_on_show: bool,
     focus: FocusHandle,
     message: String,
@@ -598,8 +599,14 @@ impl Panel {
         if !self.hidden {
             return;
         }
+        let changed = self.model.update(cx, |m, cx| m.sync_external(cx));
+        if changed {
+            // Invalidate IDs before accepting keys. The model observer will
+            // apply dock settings and issue one refresh for this window.
+            self.defer_refresh();
+        }
         self.hidden = false;
-        if std::mem::take(&mut self.refresh_on_show) {
+        if self.refresh_on_show && !changed {
             self.refresh(w, cx);
         }
         cx.notify();
@@ -1079,9 +1086,11 @@ impl Panel {
         // scans stop at their next progress callback and never replace the list.
         let current = Arc::new(());
         let alive = Arc::downgrade(&current);
+        let waking = std::mem::take(&mut self.refresh_on_show);
         self.searching = Some(SearchTask {
             _alive: current,
-            accept_list_keys: from_input && changed,
+            accept_list_keys: waking || (from_input && changed),
+            waking,
             moves: Vec::new(),
             view: None,
             submit: None,
@@ -1184,7 +1193,7 @@ impl Panel {
                     && p.pending_location.is_none()
                     && !p.location_missing
                 {
-                    let mut index = 0;
+                    let mut index = if task.waking { p.selected } else { 0 };
                     if !p.ids.is_empty() && !task.moves.is_empty() && p.focus.is_focused(w) {
                         for movement in task.moves {
                             index = movement.apply(index, p.ids.len() - 1);
@@ -1935,7 +1944,6 @@ impl Render for Panel {
                     && *mods == Modifiers::default()
                     && p.focus.is_focused(w)
                     && p.ids.is_empty()
-                    && p.pending_location.is_none()
                     && p.selection.mode == Mode::Off
                     && !p.settings
                     && p.editing.is_none()
@@ -1944,6 +1952,7 @@ impl Render for Panel {
                     && p.preview.is_none()
                     && let Some(task) = &mut p.searching
                     && task.accept_list_keys
+                    && (task.waking || p.pending_location.is_none())
                 {
                     w.prevent_default();
                     cx.stop_propagation();
@@ -2344,10 +2353,10 @@ impl Render for Panel {
                     && !e.is_held
                     && *mods == Modifiers::default()
                     && p.ids.is_empty()
-                    && p.pending_location.is_none()
                     && p.selection.mode == Mode::Off
                     && let Some(task) = &mut p.searching
                     && task.accept_list_keys
+                    && (task.waking || p.pending_location.is_none())
                 {
                     task.submit(p.focus.clone());
                     return;

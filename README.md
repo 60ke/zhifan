@@ -63,7 +63,11 @@ cargo run --locked
 
 ### 收起与唤醒
 
-通过托盘收起面板后，已启用的剪贴板记录继续写入数据库。隐藏面板会释放缩略图和大图预览，取消未完成的列表查询，等到下次打开再合并刷新。独立的历史窗口仍可正常使用。此前停在最新一条时，唤醒后显示最新内容。浏览较早的记录时，知返会尝试按编号找回原来的选择。
+通过托盘收起面板后，已启用的剪贴板记录继续写入数据库。隐藏面板会释放缩略图和大图预览，取消未完成的列表查询，等到下次打开再合并刷新。独立的历史窗口仍可正常使用。所有面板都已收进托盘时，知返暂停定时查询数据库版本。限时记录和 MCP 共享到期仍会正常处理。
+
+唤醒时，知返会先检查其他进程是否修改了数据库。此前停在最新一条时，唤醒后显示最新内容。浏览较早的记录时，知返会按编号找回原来的选择。刷新期间可以直接按方向键再按回车，知返会从恢复的位置移动并复制。若原记录已删除或不再匹配，知返会提示重新选择，保留剪贴板原内容。回车后等待超过 500 毫秒或窗口失焦会取消待执行的复制。
+
+[快速唤醒测试](tests/wake.py)在隔离的 X11 桌面预置 10 万条记录。面板隐藏后，用另一个 SQLite 连接写入数据并立即按 Ctrl+Alt+V，获得焦点就发送按键。每轮预先改写测试剪贴板，分别验证直接回车、方向键再回车、恢复原位置，以及原记录已删除时没有误复制。输出时间只测到获得焦点，不含绘制和复制。最后检查面板保持隐藏时，临时共享授权能否按时清除。
 
 [后台性能测试](tests/background.py)在隔离的 X11 桌面预置 10 万条记录，依次测量前台静置、托盘暂停、后台记录、12 条文本与 4 张 768×768 PNG。每段约 5 秒。CPU 按进程累计时间除以实际时间计算，100% 为一个逻辑核心。RSS 是采样结束时的驻留内存，PSS 按比例计算共享页。测试只统计知返进程，检查所有样本是否入库、唤醒后复制的 PNG 是否完整，以及筛选结果中原先选中的记录能否恢复。
 
@@ -393,6 +397,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan x11
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wake.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
