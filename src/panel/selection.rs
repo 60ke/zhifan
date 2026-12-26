@@ -84,6 +84,17 @@ impl Selection {
         self.range = None;
     }
 
+    pub(super) fn toggle_all(&mut self, visible: &[i64]) {
+        self.finish_range();
+        self.mode = Mode::Picking;
+        self.anchor = None;
+        if self.ids.len() == visible.len() {
+            self.ids.clear();
+        } else {
+            self.ids = visible.iter().copied().collect();
+        }
+    }
+
     pub(super) fn extend(&mut self, visible: &[i64], from: usize, to: usize) {
         if from >= visible.len() || to >= visible.len() {
             return;
@@ -247,17 +258,13 @@ impl Panel {
                 self.selection.toggle(&self.ids, id, range)
             }
             All => {
-                if self.searching.is_some() {
+                // An unchanged filter can refresh in the background. Select
+                // the displayed IDs now, never implicitly include later arrivals.
+                if self.searching.is_some() && self.ids.is_empty() {
                     self.message = "请等待搜索完成".into();
                     return;
                 }
-                self.selection.mode = Mode::Picking;
-                self.selection.anchor = None;
-                if self.selection.ids.len() == self.ids.len() {
-                    self.selection.ids.clear();
-                } else {
-                    self.selection.ids = self.ids.iter().copied().collect();
-                }
+                self.selection.toggle_all(&self.ids);
             }
             _ if self.selection.ids.is_empty() => self.message = "请先选择记录".into(),
             Tags => {
@@ -484,6 +491,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn select_all_ends_range_and_clearing_does_not_reuse_its_anchor() {
+        let rows = [8, 2, 9, 5];
+        let mut s = Selection::default();
+        s.extend(&rows, 1, 2);
+        s.toggle_all(&rows);
+        assert_eq!(s.ids, HashSet::from(rows));
+        s.extend(&rows, 2, 1);
+        assert_eq!(s.ids, HashSet::from(rows));
+        s.toggle_all(&rows);
+        assert!(s.ids.is_empty());
+        s.toggle(&rows, 5, true);
+        assert_eq!(s.ids, HashSet::from([5]));
+    }
+
+    #[test]
+    fn refresh_keeps_only_original_visible_picks_after_select_all() {
+        let mut s = Selection::default();
+        s.toggle_all(&[6, 3, 1]);
+        s.reconcile(&[7, 6, 3, 1]);
+        assert_eq!(s.ids, HashSet::from([6, 3, 1]));
+        s.reconcile(&[8, 7, 3, 1]);
+        assert_eq!(s.ids, HashSet::from([3, 1]));
     }
 
     #[test]

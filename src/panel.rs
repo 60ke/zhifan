@@ -189,6 +189,7 @@ impl ListMove {
 }
 
 enum PendingStep {
+    All,
     Move(ListMove),
     Extend(ListMove),
     Toggle(bool),
@@ -268,7 +269,7 @@ impl SearchTask {
     fn picking(&self) -> bool {
         self.moves
             .iter()
-            .any(|m| matches!(m, PendingStep::Extend(_)))
+            .any(|m| matches!(m, PendingStep::Extend(_) | PendingStep::All))
     }
 
     fn submit(&mut self, focus: FocusHandle, action: ListCopy) {
@@ -1360,6 +1361,7 @@ impl Panel {
                         let last = p.ids.len() - 1;
                         for step in task.moves {
                             match step {
+                                PendingStep::All => p.selection.toggle_all(&p.ids),
                                 PendingStep::Move(movement) => {
                                     p.selection.finish_range();
                                     index = movement.apply(index, last);
@@ -2276,8 +2278,10 @@ impl Render for Panel {
                 let copy = ListCopy::from_key(key, mods);
                 let extend =
                     p.history && mods.shift && !mods.alt && !mods.control && !mods.platform;
+                let select_all = p.history && key == "a" && (mods.control || mods.platform);
                 let picking = p.searching.as_ref().is_some_and(SearchTask::picking);
                 if (copy.is_some()
+                    || select_all
                     || (extend && movement.is_some())
                     || (picking && matches!(key, "escape" | "space" | "enter"))
                     || ((movement.is_some() || pending_view.is_some())
@@ -2307,7 +2311,13 @@ impl Render for Panel {
                         }
                         return;
                     }
-                    if let Some(movement) = movement {
+                    if select_all {
+                        if !e.is_held {
+                            task.submit = None;
+                            task.view = None;
+                            task.moves.push(PendingStep::All);
+                        }
+                    } else if let Some(movement) = movement {
                         task.submit = None;
                         task.view = None;
                         if extend {
@@ -2678,11 +2688,9 @@ impl Render for Panel {
                     p.trigger(Manage(Bulk::Combine), w, cx);
                     return;
                 }
-                if p.history
+                if select_all
                     && p.selection.mode != Mode::Confirm
                     && p.selection.mode != Mode::Tags
-                    && key == "a"
-                    && (mods.control || mods.platform)
                     && !e.is_held
                 {
                     cx.stop_propagation();
