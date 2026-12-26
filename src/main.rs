@@ -261,6 +261,10 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
         model.update(cx, |m, _| {
             m.windows[index] = Some((w.window_handle(), panel.downgrade()))
         });
+        let weak = panel.downgrade();
+        w.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |p, cx| p.can_close(cx)).unwrap_or(true)
+        });
         cx.new(|cx| Root::new(panel, w, cx))
     })?;
     Ok(())

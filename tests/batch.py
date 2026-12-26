@@ -135,23 +135,28 @@ def check(path):
     )
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    path = Path(tmp) / "zhifan" / "history.db"
-    path.parent.mkdir()
-    with sqlite3.connect(path) as db:
-        db.executescript("""
-        CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT,tags TEXT DEFAULT '',favorite INTEGER DEFAULT 0,shared INTEGER DEFAULT 0,created INTEGER DEFAULT (unixepoch()));
-        INSERT INTO clips(body,tags,shared) VALUES('one','test',1),('two','test',1),('three','test',0);
-        CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        INSERT INTO settings VALUES('mcp','on');
-        """)
-    env = dict(os.environ, XDG_DATA_HOME=tmp)
-    env.pop("WAYLAND_DISPLAY", None)
-    app = subprocess.Popen([sys.argv[1], "--history"], env=env)
-    try:
-        check(path)
-        assert app.poll() is None
-    finally:
-        app.terminate()
-        app.wait(timeout=5)
-        d.close()
+def run(test):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "zhifan" / "history.db"
+        path.parent.mkdir()
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+            CREATE TABLE clips(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT,tags TEXT DEFAULT '',favorite INTEGER DEFAULT 0,shared INTEGER DEFAULT 0,created INTEGER DEFAULT (unixepoch()));
+            INSERT INTO clips(body,tags,shared) VALUES('one','test',1),('two','test',1),('three','test',0);
+            CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO settings VALUES('mcp','on');
+            """)
+        env = dict(os.environ, XDG_DATA_HOME=tmp)
+        env.pop("WAYLAND_DISPLAY", None)
+        app = subprocess.Popen([sys.argv[1], "--history"], env=env)
+        try:
+            test(path)
+            assert app.poll() is None
+        finally:
+            app.terminate()
+            app.wait(timeout=5)
+            d.close()
+
+
+if __name__ == "__main__":
+    run(check)

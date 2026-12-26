@@ -30,7 +30,8 @@ enum Command {
     Favorite(i64),
     Edit(i64, bool),
     Save(bool),
-    Remove(i64),
+    Remove,
+    Discard,
     Share(i64, bool),
     Grant(Term),
     Mcp(bool),
@@ -44,6 +45,26 @@ enum Command {
     Jump(usize),
     Preview(i64),
     Filter(Kind),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Prompt {
+    Discard,
+    Delete,
+}
+
+struct Editor {
+    original: zhifan::edit::Snapshot,
+    body: Entity<InputState>,
+    tags: Entity<InputState>,
+    prompt: Option<Prompt>,
+}
+
+impl Editor {
+    fn dirty(&self, cx: &App) -> bool {
+        self.body.read(cx).value().as_ref() != self.original.body.as_str()
+            || self.tags.read(cx).value().as_ref() != self.original.tags.as_str()
+    }
 }
 
 pub struct Panel {
@@ -61,10 +82,8 @@ pub struct Panel {
     span: f32,
     settings: bool,
     search: Entity<InputState>,
-    body: Entity<InputState>,
     tags: Entity<InputState>,
-    editing: Option<i64>,
-    confirm_delete: bool,
+    editing: Option<Editor>,
     archiving: bool,
     pending: Option<&'static str>,
     images: pictures::Pictures,
@@ -145,7 +164,6 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = Self::search_field(query, w, cx);
-        let body = cx.new(|cx| InputState::new(w, cx).multi_line(true).rows(4));
         let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
         cx.subscribe_in(&tags, w, |p, _, event, w, cx| {
             if p.selection.mode == Mode::Tags && matches!(event, InputEvent::PressEnter { .. }) {
@@ -226,10 +244,8 @@ impl Panel {
             span: 0.,
             settings: false,
             search,
-            body,
             tags,
             editing: None,
-            confirm_delete: false,
             pending: None,
             archiving: false,
             images: Default::default(),
@@ -393,6 +409,40 @@ impl Panel {
         cx.notify();
     }
 
+    pub fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = &mut self.editing
+            && editor.dirty(cx)
+        {
+            editor.prompt = Some(Prompt::Discard);
+            self.message.clear();
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn request_quit(&self, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        // The tray event may itself be running inside one of these windows.
+        cx.defer(move |cx| {
+            let windows = model.read(cx).windows.clone();
+            for (window, weak) in windows.into_iter().flatten() {
+                if let Some(panel) = weak.upgrade()
+                    && panel.read(cx).editing.as_ref().is_some_and(|e| e.dirty(cx))
+                {
+                    let _ = window.update(cx, |_, w, cx| {
+                        panel.update(cx, |p, cx| {
+                            p.present("", w, cx);
+                            p.can_close(cx);
+                        })
+                    });
+                    return;
+                }
+            }
+            cx.quit();
+        });
+    }
+
     pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.resume(w, cx);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -448,7 +498,7 @@ impl Panel {
             Event::Toggle => {
                 self.act(Record, w, cx);
             }
-            Event::Quit => cx.quit(),
+            Event::Quit => self.request_quit(cx),
             Event::Recording(_) => {}
         }
         cx.notify();
@@ -783,27 +833,48 @@ impl Panel {
                 }
                 .into();
             }
-            Remove(id) => {
-                if !self.confirm_delete {
-                    self.confirm_delete = true;
-                    return Ok(());
+            Discard => {
+                if self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|e| e.prompt == Some(Prompt::Discard))
+                {
+                    self.editing = None;
                 }
-                db.delete(id)?;
-                self.editing = None
+                return Ok(());
             }
-            Save(new) => {
-                let Some(id) = self.editing else {
+            Remove => {
+                let Some(editor) = &mut self.editing else {
                     return Ok(());
                 };
-                let body = self.body.read(cx).value();
-                let tags = self.tags.read(cx).value();
+                if editor.prompt != Some(Prompt::Delete) {
+                    editor.prompt = Some(Prompt::Delete);
+                    return Ok(());
+                }
+                editor.prompt = None;
+                db.delete_snapshot(&editor.original)?;
+                self.editing = None;
+                self.message = "已删除".into();
+            }
+            Save(new) => {
+                let Some(editor) = &mut self.editing else {
+                    return Ok(());
+                };
+                editor.prompt = None;
+                let body = editor.body.read(cx).value();
+                let tags = editor.tags.read(cx).value();
                 if new {
-                    db.duplicate(id, &body, &tags)?;
+                    db.copy_edit(&editor.original, &body, &tags)?;
                 } else {
-                    db.save(Some(id), &body, &tags)?;
+                    db.commit_edit(&editor.original, &body, &tags)?;
                 }
                 self.editing = None;
-                self.message = "已保存".into()
+                self.message = if new {
+                    "已另存为新记录"
+                } else {
+                    "已保存"
+                }
+                .into();
             }
             Cleanup(value) => {
                 self.pending = Some(value);
@@ -878,6 +949,15 @@ impl Panel {
                 return Ok(());
             }
             Back => {
+                if let Some(editor) = &mut self.editing {
+                    if editor.prompt.take().is_some() {
+                        return Ok(());
+                    }
+                    if editor.dirty(cx) {
+                        editor.prompt = Some(Prompt::Discard);
+                        return Ok(());
+                    }
+                }
                 self.review = None;
                 self.preview = None;
                 self.pending = None;
@@ -985,25 +1065,45 @@ impl Panel {
         } else if let Command::Archive(import) = a {
             self.choose_archive(import, cx)
         } else if let Command::Edit(id, tag) = a {
-            let Ok(row) = self.criteria.preview(&self.model.read(cx).db, id) else {
-                return;
+            let original = match self.model.read(cx).db.begin_edit(id) {
+                Ok(original) => original,
+                Err(e) => {
+                    self.message = e.to_string();
+                    cx.notify();
+                    return;
+                }
             };
-            let Ok(text) = self.model.read(cx).db.body(id) else {
-                self.message = "读取失败".into();
-                cx.notify();
-                return;
-            };
-            self.body.update(cx, |s, cx| s.set_value(text, w, cx));
-            self.tags
-                .update(cx, |s, cx| s.set_value(row.tags.clone(), w, cx));
+            // Separate entities keep undo/redo local to this draft.
+            let body = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .multi_line(true)
+                    .rows(4)
+                    .default_value(original.body.clone())
+            });
+            let tags = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("添加标签，用空格分隔")
+                    .default_value(original.tags.clone())
+            });
+            if tag {
+                tags.update(cx, |s, cx| {
+                    s.set_value(original.tags.clone(), w, cx);
+                    s.focus(w, cx)
+                });
+            } else {
+                body.update(cx, |s, cx| s.focus(w, cx));
+            }
             self.preview = None;
-            self.confirm_delete = false;
-            self.editing = Some(id);
+            self.editing = Some(Editor {
+                original,
+                body,
+                tags,
+                prompt: None,
+            });
             self.message.clear();
-            if tag { &self.tags } else { &self.body }.update(cx, |s, cx| s.focus(w, cx));
             cx.notify()
         } else if matches!(a, Command::Quit) {
-            cx.quit()
+            self.request_quit(cx)
         } else if matches!(a, Command::Close) {
             if self.tray_ready {
                 self.dismiss(w, false, cx)
@@ -1014,6 +1114,12 @@ impl Panel {
             self.focus.focus(w);
             if !self.act(a, w, cx) {
                 return;
+            }
+            if matches!(a, Back)
+                && let Some(editor) = &self.editing
+                && editor.prompt.is_none()
+            {
+                editor.body.update(cx, |s, cx| s.focus(w, cx));
             }
             if matches!(a, Command::Copy(_)) {
                 self.preview = None;
@@ -1098,6 +1204,13 @@ impl Render for Panel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
+                let mods = &e.keystroke.modifiers;
+                if p.editing.is_some() && key == "s" && (mods.control || mods.platform) && !mods.alt
+                {
+                    cx.stop_propagation();
+                    p.trigger(Save(mods.shift), w, cx);
+                    return;
+                }
                 if p.review.is_some() {
                     if key == "escape" {
                         p.trigger(Back, w, cx);
@@ -1232,9 +1345,6 @@ impl Render for Panel {
         } else {
             &self.message
         };
-        let root = root.when(!msg.is_empty() && self.editing.is_some(), |s| {
-            s.child(msg.clone())
-        });
         if let Some(review) = &self.review {
             return root.child(div().flex().flex_col().size_full().min_h_0().p_3().gap_2()
                 .child(line().child(btn("‹ 取消",Back)).child("确认共享给 MCP"))
@@ -1462,33 +1572,51 @@ impl Render for Panel {
                 .child("开启记录后，本次运行中新复制的文本与 PNG 将明文保存到本地，包括可能的敏感信息。"),
             );
         }
-        if let Some(id) = self.editing {
+        if let Some(editor) = &self.editing {
+            let actions = match editor.prompt {
+                Some(Prompt::Discard) => line()
+                    .child(btn("继续编辑", Back))
+                    .child(btn("保存", Save(false)).text_color(rgb(accent)))
+                    .child(btn("放弃修改", Discard).text_color(rgb(0xe04248))),
+                Some(Prompt::Delete) => line()
+                    .child(btn("继续编辑", Back))
+                    .child(btn("确认永久删除", Remove).text_color(rgb(0xe04248)))
+                    .child("同时丢弃草稿"),
+                None => line()
+                    .child(btn("取消", Back))
+                    .child(btn("保存", Save(false)).text_color(rgb(accent)))
+                    .child(btn("另存为新记录", Save(true)))
+                    .child(btn("删除", Remove).text_color(rgb(0xe04248))),
+            };
+            let h = (f32::from(w.viewport_size().height) - 130.).clamp(72., 520.);
             return root.child(
                 div()
                     .id("editor")
                     .overflow_y_scroll()
                     .flex_1()
+                    .child(actions.flex_wrap())
                     .child(
-                        line()
-                            .flex_wrap()
-                            .child(btn("取消", Back))
-                            .child(btn("保存", Save(false)).text_color(rgb(accent)))
-                            .child(btn("另存为新记录", Save(true)))
-                            .child(
-                                btn(
-                                    if self.confirm_delete {
-                                        "确认永久删除"
-                                    } else {
-                                        "删除"
-                                    },
-                                    Remove(id),
-                                )
-                                .text_color(rgb(0xe04248)),
-                            ),
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(px(13.))
+                            .text_color(rgb(if self.message.is_empty() {
+                                muted
+                            } else {
+                                accent
+                            }))
+                            .child(if !self.message.is_empty() {
+                                self.message.clone()
+                            } else if editor.prompt == Some(Prompt::Discard) {
+                                "有未保存的修改，按 Esc 继续编辑".into()
+                            } else if editor.original.image {
+                                "编辑图片说明和标签，保留原图".into()
+                            } else {
+                                "修改正文或标签后，原有 MCP 共享将撤销".into()
+                            }),
                     )
-                    .child(Input::new(&self.body).h(px(100.)))
-                    .child(Input::new(&self.tags).small())
-                    .child("保存修改会撤销本条 MCP 共享"),
+                    .child(Input::new(&editor.body).h(px(h)))
+                    .child(div().mt_2().child(Input::new(&editor.tags).small())),
             );
         }
         let vertical = self.side || self.history;

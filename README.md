@@ -62,6 +62,15 @@ cargo run --locked
 - 自动采集在后台处理分块传输，格式查询限时 250 毫秒，正文传输限时 2 秒。超时、超限或格式不支持时跳过该条。新通知可中断上一次等待。
 - [测试程序](tests/x11_capture.py)在独立 Xvfb 桌面模拟图片来源。使用 128×128 PNG 的一次对照中，开启记录时对已有图片的正文请求由 3 次降至 0 次，主动换图仍为 1 次，随后空闲 6.1 秒的正文请求由 1 次降至 0 次。统计只覆盖该场景下的图片读取次数。
 
+### 编辑与草稿
+
+在快捷面板或「全部历史」中选中记录，按 E 编辑正文，按 T 编辑标签。图片可改说明。每次打开编辑器都有独立的撤销记录。
+
+- 按 Ctrl+S 保存，Ctrl+Shift+S 另存为新记录。macOS 也可用 ⌘。另存的记录默认不共享。直接保存未改动的内容会保留已有的 MCP 授权。
+- 有未保存的修改时，点取消、按 Esc、请求关闭窗口或通过托盘退出都会先提示。再按 Esc 继续编辑，点击「放弃修改」才会丢弃草稿。处理完草稿后需再次关闭或退出。草稿只保存在内存中，强制结束进程或断电时无法恢复。
+- 一边修改正文、另一边修改标签，保存时自动合并。两边把同一字段改成不同内容时，知返会保留当前草稿，可另存后再整理。原记录在别处被删除时，文本仍可另存，图片需要原图仍在。
+- 编辑器中永久删除前会重新核对记录。若其他窗口已更改内容、收藏或共享状态，请重新打开记录核对后再删除。
+
 ### 批量整理
 
 在「全部历史」点「多选」，或按住 Ctrl（macOS 可用 ⌘）点一条记录。单击切换选中状态，按住 Shift 再点另一条可以连续选择。宽窗口单行显示内容、标签、时间和操作，窄窗口自动换为双行。快捷面板保持单击复制。
@@ -128,6 +137,7 @@ zhifan --import "$HOME/pasto-export.json"
 | Space | 预览全文或图片，再按返回 |
 | L | 将当前筛选结果定位到完整历史，按 Esc 返回 |
 | E、T | 编辑正文、编辑标签 |
+| Ctrl+S、Ctrl+Shift+S | 编辑器中保存、另存为新记录 |
 | Enter、单击卡片、Alt+数字 | 复制所选项或当前视口对应的卡片 |
 | Esc | 逐级退出预览、编辑或输入，最后收起面板 |
 
@@ -171,6 +181,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/manual.py target/debug/zhifan

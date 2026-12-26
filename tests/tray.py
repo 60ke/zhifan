@@ -181,6 +181,23 @@ async def exercise(bus, app, watcher, path):
         )
         == 2
     )
+    history = next(w for w in d.screen().root.query_tree().children
+                   if w.get_geometry().width == 1200)
+    history.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+    d.sync()
+    await pump()
+    for symbol in (ord("e"), ord("a")):
+        xtest.fake_input(d, X.KeyPress, d.keysym_to_keycode(symbol))
+        xtest.fake_input(d, X.KeyRelease, d.keysym_to_keycode(symbol))
+        d.sync()
+        await pump()
+    await choose("退出知返")
+    assert app.returncode is None
+    for action, symbol in [(X.KeyPress, 0xFFE3), (X.KeyPress, ord("s")),
+                           (X.KeyRelease, ord("s")), (X.KeyRelease, 0xFFE3)]:
+        xtest.fake_input(d, action, d.keysym_to_keycode(symbol))
+    d.sync()
+    await pump()
     await choose("退出知返")
     assert await asyncio.wait_for(app.wait(), 5) == 0
     print(
@@ -204,7 +221,7 @@ async def main():
         )
         try:
             await asyncio.wait_for(
-                exercise(bus, app, watcher, Path(tmp) / "zhifan/history.db"), 25
+                exercise(bus, app, watcher, Path(tmp) / "zhifan/history.db"), 35
             )
         finally:
             if app.returncode is None:

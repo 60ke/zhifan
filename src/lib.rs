@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod batch;
+pub mod edit;
 pub mod search;
 pub mod sharing;
 use anyhow::{Context, Result, ensure};
@@ -147,19 +148,7 @@ impl History {
         Ok(())
     }
     pub fn duplicate(&self, source: i64, body: &str, tags: &str) -> Result<i64> {
-        let tx = self.0.unchecked_transaction()?;
-        ensure!(
-            tx.prepare("SELECT 1 FROM clips WHERE id=?")?
-                .exists([source])?,
-            "记录不存在"
-        );
-        let id = self.save(None, body, tags)?;
-        tx.execute(
-            "INSERT INTO images SELECT ?,png FROM images WHERE id=?",
-            [id, source],
-        )?;
-        tx.commit()?;
-        Ok(id)
+        self.copy_edit(&self.begin_edit(source)?, body, tags)
     }
     pub fn png(&self, id: i64) -> Result<Vec<u8>> {
         Ok(self
@@ -217,9 +206,13 @@ impl History {
     }
     pub fn delete(&self, id: i64) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
-        tx.execute("DELETE FROM images WHERE id=?", [id])?;
-        tx.execute("DELETE FROM clips WHERE id=?", [id])?;
+        self.delete_row(id)?;
         tx.commit()?;
+        Ok(())
+    }
+    fn delete_row(&self, id: i64) -> Result<()> {
+        self.0.execute("DELETE FROM images WHERE id=?", [id])?;
+        self.0.execute("DELETE FROM clips WHERE id=?", [id])?;
         Ok(())
     }
     pub fn body(&self, id: i64) -> Result<String> {
@@ -298,11 +291,18 @@ mod tests {
         h.set("mcp", "on").unwrap();
         assert!(h.review(id).is_err());
         assert!(h.shared_query("").unwrap().is_empty());
+        let snapshot = h.begin_edit(id).unwrap();
         let duplicate = h.duplicate(id, "副本", "新").unwrap();
         h.delete(id).unwrap();
         assert_eq!(h.png(duplicate).unwrap(), png);
         assert!(h.duplicate(id, "副本", "").is_err());
         assert!(h.png(id).is_err());
+        assert!(h.copy_edit(&snapshot, "草稿", "").is_err());
+        assert_eq!(
+            h.0.query_row("SELECT count(*) FROM clips", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
     #[test]
     fn search() {
