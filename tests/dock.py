@@ -1,5 +1,6 @@
 """Change the live panel from the history window on a private Xvfb desktop."""
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,13 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, XDG_DATA_HOME=tmp)
     env.pop("WAYLAND_DISPLAY", None)
     for restart in (False, True):
+        path = os.path.join(tmp, "zhifan", "history.db")
+        if restart:
+            with sqlite3.connect(path) as db:
+                db.execute("INSERT OR REPLACE INTO settings VALUES('retention','7')")
+                db.execute("INSERT INTO clips(body,created) VALUES('expired',1)")
+                db.execute("INSERT INTO clips(body,created,favorite) VALUES('starred',1,1)")
+                db.execute("INSERT INTO clips(body,share_until) VALUES('recent',1)")
         app = subprocess.Popen([sys.argv[1]], env=env)
         try:
             wait_for(lambda: len(windows()) == 1)
@@ -55,6 +63,11 @@ with tempfile.TemporaryDirectory() as tmp:
             final = (384, 32, 1152, 238)
             if restart:
                 wait_for(lambda: geometry(panel) == final)
+                with sqlite3.connect(path) as db:
+                    assert db.execute(
+                        "SELECT body,share_until FROM clips ORDER BY id"
+                    ).fetchall() == [("starred", 0), ("recent", 0)]
+                print("Restart removed expired history, kept favorites and cleared stale grants")
                 break
             panel.set_input_focus(X.RevertToParent, X.CurrentTime)
             d.sync()

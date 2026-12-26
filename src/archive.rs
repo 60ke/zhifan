@@ -56,6 +56,7 @@ pub struct Report {
     pub images: usize,
     pub duplicates: usize,
     pub skipped: usize,
+    pub expired: usize,
     pub omitted: usize,
 }
 impl std::fmt::Display for Report {
@@ -63,9 +64,12 @@ impl std::fmt::Display for Report {
         if self.omitted != 0 {
             write!(f, "部分备份 · 原库遗漏 {} 张图片 · ", self.omitted)?;
         }
+        if self.expired > 0 {
+            write!(f, "已跳过过期记录 {} 条 · ", self.expired)?;
+        }
         write!(
             f,
-            "新增 {} 条，重复 {} 条，跳过 {} 条",
+            "新增 {} 条，重复 {} 条，共跳过 {} 条",
             self.added, self.duplicates, self.skipped
         )
     }
@@ -110,17 +114,35 @@ fn decode(value: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub struct ExportReport {
+    pub count: usize,
+    pub omitted: Vec<i64>,
+    pub expired: usize,
+}
+
 impl History {
     pub fn export_archive(&self, path: &Path) -> Result<usize> {
-        Ok(self.write_archive(path, false)?.0)
+        Ok(self.write_archive(path, false)?.count)
     }
 
     /// Explicit recovery only. Never downgrade an image caption to a text clip.
     pub fn export_recoverable(&self, path: &Path) -> Result<(usize, Vec<i64>)> {
-        self.write_archive(path, true)
+        let report = self.write_archive(path, true)?;
+        Ok((report.count, report.omitted))
     }
 
-    fn write_archive(&self, path: &Path, skip_invalid_png: bool) -> Result<(usize, Vec<i64>)> {
+    pub fn write_archive(&self, path: &Path, skip_invalid_png: bool) -> Result<ExportReport> {
+        let tx = self.0.unchecked_transaction()?;
+        let cutoff = self.archive_cutoff()?;
+        // Filter before sorting so aged image blobs never enter the export sorter.
+        let expired = match cutoff {
+            Some(limit) => tx.query_row(
+                "SELECT count(*) FROM clips WHERE favorite=0 AND created<?",
+                [limit],
+                |r| r.get(0),
+            )?,
+            None => 0,
+        };
         let mut omitted = Vec::new();
         let parent = path
             .parent()
@@ -131,9 +153,13 @@ impl History {
         {
             let mut writer = BufWriter::new(temp.as_file_mut());
             writer.write_all(br#"{"format":"zhifan-1","items":["#)?;
-            let mut stmt=self.0.prepare("SELECT a.origin,c.created,c.body,c.tags,c.favorite,i.png,c.id FROM clips c
-              LEFT JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id ORDER BY c.created,c.ordinal,c.id")?;
-            let mut rows = stmt.query([])?;
+            let mut stmt = tx.prepare(
+                "SELECT a.origin,c.created,c.body,c.tags,c.favorite,i.png,c.id FROM clips c
+                 LEFT JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id
+                 WHERE ?1 IS NULL OR c.favorite<>0 OR c.created>=?1
+                 ORDER BY c.created,c.ordinal,c.id",
+            )?;
+            let mut rows = stmt.query([cutoff])?;
             while let Some(row) = rows.next()? {
                 ensure!(count + omitted.len() < MAX_ITEMS, "记录数超过 10 万条");
                 let id: i64 = row.get(6)?;
@@ -195,10 +221,15 @@ impl History {
                 "备份超过 256 MiB"
             );
         }
+        tx.commit()?;
         temp.as_file().sync_all()?;
         temp.persist_noclobber(path)
             .context("无法保存，请使用未占用的新文件名")?;
-        Ok((count, omitted))
+        Ok(ExportReport {
+            count,
+            omitted,
+            expired,
+        })
     }
 
     pub fn import_archive(&self, path: &Path) -> Result<Report> {
@@ -216,6 +247,7 @@ pub fn verify(path: &Path) -> Result<Report> {
 }
 
 fn process(archive: Archive, target: Option<&History>) -> Result<Report> {
+    let cutoff = target.map(History::archive_cutoff).transpose()?.flatten();
     let native = archive.format.as_deref() == Some("zhifan-1");
     let boards: HashMap<_, _> = archive
         .pinboards
@@ -292,6 +324,14 @@ fn process(archive: Archive, target: Option<&History>) -> Result<Report> {
         if let Some(data) = &png {
             validate_png(data).with_context(|| format!("第 {} 条 PNG 无效", index + 1))?;
         }
+        let favorite = item.favorite || !item.boards.is_empty();
+        if !favorite && cutoff.is_some_and(|limit| (created as i64) < limit) {
+            super::checked_tags(&text, &tags)
+                .with_context(|| format!("第 {} 条文本或标签无效", index + 1))?;
+            report.expired += 1;
+            report.skipped += 1;
+            continue;
+        }
         if let Some(db) = target {
             let id = db.save(None, &text, &tags)?;
             if let Some(data) = &png {
@@ -299,7 +339,7 @@ fn process(archive: Archive, target: Option<&History>) -> Result<Report> {
             }
             db.0.execute(
                 "UPDATE clips SET created=?,favorite=?,ordinal=0 WHERE id=?",
-                params![created as i64, item.favorite || !item.boards.is_empty(), id],
+                params![created as i64, favorite, id],
             )?;
             db.0.execute(
                 "UPDATE archive_ids SET origin=? WHERE clip_id=?",

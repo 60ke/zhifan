@@ -195,3 +195,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "新增 1" in run("--import", migrated)
     assert "重复 1" in run("--import", source)
     print("Read-only validation, nested duplicate corruption, failed export and long IDs OK")
+
+    # Simulate the interval before the next hourly cleanup, with the UI closed.
+    data = root / "retention"
+    run("--import", archive)
+    db_path = data / "zhifan/history.db"
+    with sqlite3.connect(db_path) as db:
+        db.execute("INSERT INTO settings VALUES('retention','7')")
+        db.execute("UPDATE images SET png=?", (b"damaged",))
+        db.execute("INSERT INTO clips(body) VALUES('recent')")
+    before = db_path.read_bytes()
+    for mode in ("--export", "--export-recoverable"):
+        target = root / f"{mode}.json"
+        result = run(mode, target)
+        assert "已导出 2 条" in result and "已跳过过期记录 2 条" in result, result
+        exported = json.loads(target.read_bytes())
+        assert [i["plainText"] for i in exported["items"]] == ["知返", "recent"]
+        assert "omittedPngIds" not in exported
+    assert before == db_path.read_bytes()
+    assert "文本 2 条，图片 1 张" in run("--verify", archive)
+    with sqlite3.connect(db_path) as db:
+        db.execute("DELETE FROM images")
+        db.execute("DELETE FROM clips")
+    result = run("--import", archive)
+    assert "新增 1 条" in result and "已跳过过期记录 2 条" in result, result
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT body,favorite FROM clips").fetchall() == [("知返", 1)]
+        assert not db.execute("SELECT * FROM images").fetchall()
+        db.execute("UPDATE settings SET value='forever' WHERE key='retention'")
+    assert "新增 2 条" in run("--import", archive)
+    assert archive.read_bytes() == contents
+    with sqlite3.connect(db_path) as db:
+        db.execute("UPDATE settings SET value='invalid' WHERE key='retention'")
+    run("--export", invalid, False)
+    run("--export-recoverable", invalid, False)
+    run("--import", archive, False)
+    assert not invalid.exists()
+    print("Retention honored without cleanup, favorites kept, full verification and later restore OK")

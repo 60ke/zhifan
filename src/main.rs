@@ -361,23 +361,32 @@ fn archive(action: ArchiveAction, path: &std::path::Path) -> anyhow::Result<Stri
             r.skipped
         ));
     }
-    if action == ArchiveAction::Recoverable {
-        let db = History::reader(&zhifan::path()?)?;
-        let (count, omitted) = db.export_recoverable(path)?;
-        return Ok(match omitted.first() {
-            None => format!("已导出 {count} 条，未跳过图片"),
-            Some(id) => format!(
-                "部分备份 · 已导出 {count} 条，跳过 {} 张图片，首个本地 ID {id}，完整清单见文件末尾",
-                omitted.len()
-            ),
-        });
-    }
-    let db = History::open(rusqlite::Connection::open(zhifan::path()?)?)?;
-    if action == ArchiveAction::Import {
-        Ok(db.import_archive(path)?.to_string())
+    let recovery = action == ArchiveAction::Recoverable;
+    let db = if recovery {
+        History::reader(&zhifan::path()?)?
     } else {
-        Ok(format!("已导出 {} 条", db.export_archive(path)?))
+        History::open(rusqlite::Connection::open(zhifan::path()?)?)?
+    };
+    if action == ArchiveAction::Import {
+        return Ok(db.import_archive(path)?.to_string());
     }
+    let zhifan::archive::ExportReport {
+        count,
+        omitted,
+        expired,
+    } = db.write_archive(path, recovery)?;
+    let mut message = match omitted.first() {
+        Some(id) => format!(
+            "部分备份 · 已导出 {count} 条，跳过 {} 张图片，首个本地 ID {id}，完整清单见文件末尾",
+            omitted.len()
+        ),
+        None if recovery => format!("已导出 {count} 条，未跳过图片"),
+        None => format!("已导出 {count} 条"),
+    };
+    if expired > 0 {
+        message.push_str(&format!(" · 已跳过过期记录 {expired} 条"));
+    }
+    Ok(message)
 }
 
 const HELP: &str = "知返 · Zhifan

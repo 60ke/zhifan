@@ -33,6 +33,21 @@ impl History {
             _ => anyhow::bail!("无效保留期限"),
         }
     }
+    // Read inside the archive transaction. A failed policy lookup must never
+    // silently turn a limited retention period into unlimited export.
+    pub(super) fn archive_cutoff(&self) -> Result<Option<i64>> {
+        let policy: Option<String> = self.0.query_row(
+            "SELECT (SELECT value FROM settings WHERE key='retention')",
+            [],
+            |row| row.get(0),
+        )?;
+        match policy.as_deref() {
+            None | Some("forever") => Ok(None),
+            Some(days @ ("7" | "30" | "90")) => Ok(Some(self.cutoff(days)?)),
+            _ => anyhow::bail!("保留期限无效，请在设置中重新选择"),
+        }
+    }
+
     pub fn preview_cleanup(&self, action: &'static str) -> Result<Plan> {
         let tx = self.0.unchecked_transaction()?;
         let version = self.data_version()?;
