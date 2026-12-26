@@ -1,4 +1,4 @@
-use super::{Command, Panel};
+use super::{Command, Panel, merge::Merge};
 use gpui::{AppContext, Context, Window};
 use std::collections::HashSet;
 use zhifan::{
@@ -13,6 +13,7 @@ pub(super) enum Mode {
     Picking,
     Tags,
     Confirm,
+    Merging,
     Saving,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +24,9 @@ pub(super) enum Action {
     All,
     Tags,
     AskDelete,
+    Combine,
+    Format(Option<usize>),
+    CopyMerged,
     Reversible,
     Restore,
     Apply(Change),
@@ -35,12 +39,14 @@ pub(super) struct Selection {
     anchor: Option<i64>,
     preparing: Option<gpui::Task<()>>,
     pub review: Option<Review>,
+    pub merge: Option<Merge>,
 }
 
 impl Selection {
     fn cancel_review(&mut self) {
         self.preparing = None;
         self.review = None;
+        self.merge = None;
         self.mode = Mode::Picking;
     }
     pub fn reset(&mut self) {
@@ -149,7 +155,7 @@ impl Panel {
             Restore => self.restore_delete(cx),
             Start => self.selection.mode = Mode::Picking,
             Cancel => match self.selection.mode {
-                Mode::Tags | Mode::Confirm => self.selection.cancel_review(),
+                Mode::Tags | Mode::Confirm | Mode::Merging => self.selection.cancel_review(),
                 _ => self.selection.reset(),
             },
             Toggle(id, range) => {
@@ -181,6 +187,64 @@ impl Panel {
                     s.set_value("", w, cx);
                     s.focus(w, cx);
                 });
+            }
+            Combine => {
+                if self.selection.mode != Mode::Picking {
+                    return;
+                }
+                let ordered: Vec<_> = self
+                    .ids
+                    .iter()
+                    .copied()
+                    .filter(|id| self.selection.ids.contains(id))
+                    .collect();
+                if ordered.len() != self.selection.ids.len() {
+                    self.message = "选择已变化，请重新核对".into();
+                    return;
+                }
+                let path = self.model.read(cx).db_path.clone();
+                self.selection.mode = Mode::Merging;
+                self.selection.merge = Some(Merge::default());
+                self.selection.preparing = Some(cx.spawn(async move |weak, cx| {
+                    let result = cx
+                        .background_spawn(
+                            async move { zhifan::History::merge_parts(&path, &ordered) },
+                        )
+                        .await;
+                    let _ = weak.update(cx, |p, cx| {
+                        match result {
+                            Ok(parts) => {
+                                if let Some(m) = &mut p.selection.merge {
+                                    m.load(parts);
+                                }
+                            }
+                            Err(e) => {
+                                p.selection.cancel_review();
+                                p.message = e.to_string();
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            Format(separator) => {
+                if let Some(merge) = &mut self.selection.merge {
+                    merge.configure(separator);
+                }
+            }
+            CopyMerged => {
+                let Some(merge) = &self.selection.merge else {
+                    return;
+                };
+                if !merge.ready() || merge.output.len() > zhifan::batch::MERGE_BYTES {
+                    return;
+                }
+                let text = merge.output.to_string();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                self.model
+                    .update(cx, |m, _| m.last = Some(super::Content::Text(text)));
+                self.message = format!("已合并复制 {} 条", self.selection.ids.len());
+                self.selection.reset();
             }
             AskDelete => {
                 if self.selection.mode != Mode::Picking {

@@ -1,3 +1,4 @@
+mod merge;
 mod picker;
 mod pictures;
 mod reader;
@@ -1564,6 +1565,40 @@ impl Render for Panel {
                     p.trigger(Manage(Bulk::Restore), w, cx);
                     return;
                 }
+                if p.selection.mode == Mode::Merging {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    let Some(merge) = p.selection.merge.as_ref() else {
+                        return;
+                    };
+                    if matches!(key, "home" | "end" | "up" | "down" | "pageup" | "pagedown") {
+                        merge.scroll_key(key);
+                        cx.notify();
+                    } else if !e.is_held && !mods.control && !mods.platform && !mods.alt {
+                        let action = match key {
+                            "enter" => Bulk::CopyMerged,
+                            "r" => Bulk::Format(None),
+                            "1" | "2" | "3" | "4" | "5" | "6" => {
+                                Bulk::Format(Some((key.as_bytes()[0] - b'1') as usize))
+                            }
+                            _ => return,
+                        };
+                        p.trigger(Manage(action), w, cx);
+                    }
+                    return;
+                }
+                if p.selection.mode == Mode::Picking
+                    && key == "c"
+                    && (mods.control || mods.platform)
+                    && !mods.alt
+                    && !mods.shift
+                    && !e.is_held
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.trigger(Manage(Bulk::Combine), w, cx);
+                    return;
+                }
                 if p.history
                     && p.selection.mode != Mode::Confirm
                     && p.selection.mode != Mode::Tags
@@ -1726,6 +1761,81 @@ impl Render for Panel {
                     .child(btn("直到手动撤销",Grant(Term::UntilRevoked)))));
         }
         let count = self.selection.ids.len();
+        if self.selection.mode == Mode::Merging {
+            let mut bar = line()
+                .flex_wrap()
+                .child(btn("‹ 返回", Manage(Bulk::Cancel)))
+                .child(format!("合并 {count} 条"));
+            let Some(merge) = self.selection.merge.as_ref() else {
+                return root.child(bar.child("正在读取文本…"));
+            };
+            let valid = merge.ready() && merge.output.len() <= zhifan::batch::MERGE_BYTES;
+            bar = bar
+                .child(
+                    btn(
+                        if merge.reversed {
+                            "倒序 ↑"
+                        } else {
+                            "列表顺序 ↓"
+                        },
+                        Manage(Bulk::Format(None)),
+                    )
+                    .bg(rgb(card))
+                    .text_color(rgb(accent)),
+                )
+                .child(div().flex_1())
+                .when(merge.ready() && w.viewport_size().width >= px(560.), |s| {
+                    s.child(
+                        div()
+                            .text_color(rgb(muted))
+                            .text_size(px(12.))
+                            .child(format!("{} 字节", merge.output.len())),
+                    )
+                })
+                .when(valid, |s| {
+                    s.child(
+                        btn("确认复制  ↵", Manage(Bulk::CopyMerged))
+                            .bg(rgb(accent))
+                            .text_color(rgb(if theme == 0 { 0xffffff } else { 0x18192a })),
+                    )
+                });
+            let formats = line()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(muted))
+                        .child("分隔符"),
+                )
+                .children(merge::SEPARATORS.iter().enumerate().map(|(i, (label, _))| {
+                    btn(label, Manage(Bulk::Format(Some(i)))).when(i == merge.separator, |s| {
+                        s.bg(rgb(card)).text_color(rgb(accent))
+                    })
+                }));
+            return root
+                .child(bar)
+                .child(formats)
+                .when(!merge.ready(), |s| s.child("正在读取文本…"))
+                .when(merge.ready() && !valid, |s| {
+                    s.child(
+                        div()
+                            .text_color(rgb(danger_color(theme)))
+                            .child("加入分隔符后超过 256 KiB，请更换分隔符或减少选择"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("merge-preview")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&merge.scroll)
+                        .rounded_lg()
+                        .bg(gradient(surface))
+                        .p_3()
+                        .child(merge.output.clone()),
+                );
+        }
         if matches!(
             self.selection.mode,
             Mode::Confirm | Mode::Tags | Mode::Saving
@@ -2165,6 +2275,7 @@ impl Render for Panel {
                             .text_color(rgb(accent))
                             .child(format!("已选 {count} / {total}")),
                     )
+                    .child(btn("合并复制", Manage(Bulk::Combine)).text_color(rgb(accent)))
                     .child(btn("标签", Manage(Bulk::Tags)))
                     .child(btn("收藏", Manage(Bulk::Apply(Change::Favorite(true)))))
                     .child(btn(

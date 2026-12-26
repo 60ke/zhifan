@@ -13,7 +13,40 @@ pub enum Change {
     Delete,
 }
 
+pub const MERGE_BYTES: usize = 256 * 1024;
+
 impl History {
+    /// Read the selected bodies in the caller's display order, in one snapshot.
+    /// Images have text captions that must not silently replace the PNG.
+    pub fn merge_parts(path: &Path, ordered: &[i64]) -> Result<Vec<String>> {
+        ensure!(!ordered.is_empty(), "请先选择记录");
+        let db = Self::reader(path)?;
+        let tx = db.0.unchecked_transaction()?;
+        let mut parts = Vec::new();
+        let mut bytes = 0;
+        {
+            let mut query = tx.prepare(
+                "SELECT body, EXISTS(SELECT 1 FROM images WHERE id=clips.id) FROM clips WHERE id=?",
+            )?;
+            for id in ordered {
+                let mut cursor = query.query([id])?;
+                let row = cursor
+                    .next()?
+                    .ok_or_else(|| anyhow::anyhow!("记录已删除，请重新选择"))?;
+                ensure!(
+                    !row.get::<_, bool>(1)?,
+                    "请选择纯文本记录，先取消选中的图片"
+                );
+                let text = row.get_ref(0)?.as_str()?;
+                bytes += text.len();
+                ensure!(bytes <= MERGE_BYTES, "合并内容超过 256 KiB，请减少选择");
+                parts.push(text.to_owned());
+            }
+        }
+        tx.commit()?;
+        Ok(parts)
+    }
+
     pub fn apply_batch(
         path: &Path,
         ids: &HashSet<i64>,
@@ -94,6 +127,29 @@ impl History {
 mod tests {
     use super::*;
     use Change::*;
+
+    #[test]
+    fn merge_reads_ordered_snapshot_and_rejects_partial_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.db");
+        let h = History::open(Connection::open(&path)?)?;
+        let a = h.save(None, "one", "private")?;
+        let b = h.save(None, "二", "")?;
+        let image = h.save_png(
+            include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")),
+            "caption",
+            "",
+        )?;
+        let large = h.save(None, &"z".repeat(MERGE_BYTES), "")?;
+        let snapshot = History::merge_parts(&path, &[b, a])?;
+        h.save(Some(b), "revised", "")?;
+        assert_eq!(snapshot, ["二", "one"]);
+        for bad in [&[][..], &[b, image], &[b, -1], &[a, large]] {
+            assert!(History::merge_parts(&path, bad).is_err());
+        }
+        assert_eq!(History::merge_parts(&path, &[large])?[0].len(), MERGE_BYTES);
+        Ok(())
+    }
 
     #[test]
     fn batch_edits_only_selected_and_revokes_changed_shares() -> Result<()> {

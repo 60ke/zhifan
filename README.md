@@ -113,6 +113,14 @@ cargo run --locked
 - 批量删除和编辑器里的单条删除都会在执行前重新核对。确认期间，其他窗口修改了选中记录、替换了图片或更新了暂存草稿，知返会取消删除，请核对后重试。新复制的其他记录不会加入或阻止本次删除。
 - 一次批量修改在同一个事务内执行。任一条写入失败时整批回滚。
 
+#### 合并复制多条文本
+
+在「全部历史」中多选文本，按 Ctrl+C（macOS 也可用 ⌘C）或点「合并复制」打开[合并预览](design/runtime-merge.png)。预览按列表从上到下排列，按 R 可反转。按 1 至 6 依次选择换行、空行、空格、英文逗号加空格、制表符或直接拼接。比如要把几段文本粘贴到电子表格的同一行，可以选制表符。
+
+按 Enter 或点「确认复制」把预览中的文本写到系统剪贴板。按 Esc 返回多选，保留勾选并保持剪贴板不变。预览打开后新增的记录不会加入，正文修改也不会替换已经显示的内容。合并只读取正文，保留原有空白和重复段落，不改动标签、收藏或 MCP 授权。
+
+选中图片时请先取消勾选图片。合并后的 UTF-8 文本连同分隔符最多 256 KiB，超限时可以减少选择或更换分隔符，知返不会截断内容。
+
 #### 撤销一次手动删除
 
 在「全部历史」中多选一条或多条记录，按 Delete 后点击「可撤销删除」。记录立即移出数据库，知返只在内存中保留这一批的恢复数据。60 秒内点[撤销删除](design/runtime-undo.png)，或让列表获得焦点后按 Ctrl+Z（macOS 也可用 ⌘Z）。退出应用或销毁历史窗口会提前结束撤销机会。超时后无法恢复。
@@ -267,6 +275,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan
 # 检查实际 60 秒撤销期限
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan

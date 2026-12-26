@@ -4,6 +4,8 @@
 
 ## 历史窗口实测
 
+[夜航合并预览](runtime-merge.png)把四条设计记录按列表顺序排列，用空行分隔。在 [360 × 300 的窄窗口](runtime-merge-narrow.png)中也可以反转顺序、切换分隔符和确认复制。
+
 [雾白文本预览](runtime-reader.png)展示了在长文中搜索 MCP 后的第一处命中。按 F3 切换到下一处，按 Ctrl+C 复制选区，按 Enter 复制全文。
 
 [浮岛图片预览](runtime-viewer.png)展示了 B0 图标原稿。按 W 从长图顶部开始阅读，按 1 查看原始像素，按 0 返回全图。
