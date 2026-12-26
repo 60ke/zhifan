@@ -118,7 +118,9 @@ cargo run --locked
 
 在快捷面板或全部历史中，单击卡片上的 `#标签` 可浏览同标签的记录，不会复制或粘贴。浏览时暂时放开原来的关键词、日期、收藏和类型条件。「本次恢复」内只浏览该批记录。按 Esc 或点击「返回结果」逐级回到原筛选和所点卡片，最多保留 32 步。手动修改搜索条件会清空返回路径。多选时点击标签仍然勾选整条记录。
 
-列表获得焦点后，按 `G` 打开[当前记录的标签菜单](design/runtime-tag-menu.png)。用方向键切换标签，Home 和 End 跳到首尾。按 Enter 或空格浏览同标签记录，Esc 取消，T 编辑标签。菜单按卡片显示顺序列出标签，包括因宽度不足被截断的部分。搜索尚未结束时也可按 G，请等菜单出现再选择。菜单打开期间，新复制的记录不会抢走当前选择。按 T 编辑或确认浏览标签时，若原记录已删除、已被替换或标签有变化，知返会取消操作。用方向键或鼠标重新选择后再试。
+列表获得焦点后，按 `G` 打开[当前记录的标签菜单](design/runtime-tag-menu.png)。搜索命中的标签排在最前面。单击标签或按当前页的数字键 1–9，即可浏览带有该标签的记录，不会改写剪贴板。[窄窗口](design/runtime-tag-menu-narrow.png)会自动减少每页的标签数。用 Page Up / Page Down 翻页，方向键逐个选择，Home 和 End 跳到首尾。按 Enter 或空格确认，Esc 取消，T 编辑标签。
+
+搜索尚未结束时也可按 G，请等菜单出现再选择。菜单打开期间，新复制的记录不会抢走当前选择。按 T 编辑或确认浏览标签时，若原记录已删除、已被替换或标签有变化，知返会取消操作。用方向键或鼠标重新选择后再试。
 
 在全部历史点[浏览标签](design/runtime-tags.png)，或在快捷面板、历史列表、编辑器和批量标签输入框按 Ctrl+G（macOS 可用 ⌘G）。点击多个标签后再应用，按 Esc 或点击浮层外部取消。
 
@@ -533,6 +535,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/card_tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_menu.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_pages.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_menu_refresh.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/share_identity.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_conflict.py target/debug/zhifan

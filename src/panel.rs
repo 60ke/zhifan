@@ -35,6 +35,7 @@ enum ListMenu {
     Tags {
         snapshot: zhifan::edit::TagSnapshot,
         names: Vec<String>,
+        matches: usize,
         index: usize,
     },
 }
@@ -1202,12 +1203,27 @@ impl Panel {
             snapshot,
             names,
             index,
+            ..
         }) = &mut self.list_menu
         else {
             return;
         };
         let last = names.len().saturating_sub(1);
+        let page = tag_page(names, *index, w.viewport_size().width.into());
+        let key = if let Some(slot) = TAG_KEYS.iter().position(|&digit| digit == key) {
+            let Some(chosen) = page.clone().nth(slot) else {
+                return;
+            };
+            *index = chosen;
+            "enter"
+        } else {
+            key
+        };
         match key {
+            "pageup" if page.start > 0 => {
+                *index = tag_page(names, page.start - 1, w.viewport_size().width.into()).start
+            }
+            "pagedown" if page.end < names.len() => *index = page.end,
             "escape" => self.list_menu = None,
             "left" | "up" => *index = index.saturating_sub(1),
             "right" | "down" => *index = (*index + 1).min(last),
@@ -2008,7 +2024,7 @@ impl Panel {
             CardTags(id) => {
                 self.stop_wheel();
                 let snapshot = db.card_tags(id, self.card_origin(id))?;
-                let (labels, _) = self.matcher.card_tags(&snapshot.tags);
+                let (labels, hits) = self.matcher.card_tags(&snapshot.tags);
                 let names = labels
                     .split_whitespace()
                     .filter_map(|label| label.strip_prefix('#'))
@@ -2017,6 +2033,7 @@ impl Panel {
                 self.list_menu = Some(ListMenu::Tags {
                     snapshot,
                     names,
+                    matches: hits.len(),
                     index: 0,
                 });
                 return Ok(());
@@ -2496,7 +2513,8 @@ impl Render for Panel {
                         && !mods.control
                         && !mods.platform
                         && !mods.shift
-                        && (!e.is_held || !matches!(key, "enter" | "space"))
+                        && (!e.is_held
+                            || (!matches!(key, "enter" | "space") && !TAG_KEYS.contains(&key)))
                     {
                         p.tag_menu_key(key, w, cx);
                     }
@@ -3673,14 +3691,19 @@ impl Render for Panel {
                             .when(i == *index, |s| s.bg(rgb(card)).text_color(rgb(accent)))
                     }))
                 }
-                ListMenu::Tags { names, index, .. } => {
+                ListMenu::Tags {
+                    names,
+                    index,
+                    matches,
+                    ..
+                } => {
                     let item = |label: String, key: &'static str| {
                         div()
                             .px_2()
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgba(0x77889935)))
+                            .hover(|s| s.bg(rgba((accent << 8) | 0x24)).text_color(rgb(accent)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, w, cx| {
@@ -3691,22 +3714,55 @@ impl Render for Panel {
                             )
                             .child(label)
                     };
-                    if let Some(name) = names.get(*index) {
-                        bar.child(item("‹".into(), "left"))
-                            .child(
-                                item(format!("#{name}"), "enter")
+                    if !names.is_empty() {
+                        let page = tag_page(names, *index, width);
+                        let multiple = page.len() < names.len();
+                        let limit = (width - 200.).clamp(92., 720.);
+                        bar.bg(rgb(card))
+                            .when(multiple, |s| {
+                                s.child(
+                                    item("‹".into(), "pageup")
+                                        .when(page.start == 0, |s| s.opacity(0.4)),
+                                )
+                            })
+                            .children(page.clone().enumerate().map(|(slot, i)| {
+                                let key = TAG_KEYS[slot];
+                                item(format!("{key}  #{}", names[i]), key)
+                                    .max_w(px(limit))
                                     .truncate()
-                                    .max_w(px((width - 168.).clamp(110., 520.)))
-                                    .text_color(rgb(accent))
-                                    .bg(rgb(card)),
-                            )
-                            .child(item("›".into(), "right"))
+                                    .text_size(px(13.))
+                                    .when(i < *matches, |s| {
+                                        s.bg(rgba((accent << 8) | 0x24))
+                                            .text_color(rgb(accent))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .when(i == *index, |s| {
+                                        s.bg(rgb(accent)).text_color(rgb(if theme == 0 {
+                                            0xffffff
+                                        } else {
+                                            0x141725
+                                        }))
+                                    })
+                            }))
+                            .when(multiple, |s| {
+                                s.child(
+                                    item("›".into(), "pagedown")
+                                        .when(page.end == names.len(), |s| s.opacity(0.4)),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(rgb(muted))
                                     .child(format!("{}/{}", index + 1, names.len())),
                             )
+                            .when(!narrow, |s| {
+                                s.child(
+                                    item("编辑 T".into(), "t")
+                                        .text_size(px(12.))
+                                        .text_color(rgb(muted)),
+                                )
+                            })
                             .child(item("×".into(), "escape"))
                     } else {
                         bar.child(item("暂无标签 · 按 T 编辑".into(), "t"))
@@ -4391,6 +4447,32 @@ impl Render for Panel {
     }
 }
 
+const TAG_KEYS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+// The menu stays one row high. Pack short labels together and give a
+// long label its own page. Rendering and number keys use the same slots.
+fn tag_page(names: &[String], selected: usize, width: f32) -> std::ops::Range<usize> {
+    let budget = (width - 216.).clamp(92., 840.);
+    let mut start = 0;
+    let mut used = 0.;
+    for (i, name) in names.iter().enumerate() {
+        let label = 52.
+            + name
+                .chars()
+                .map(|c| if c.is_ascii() { 9. } else { 15. })
+                .sum::<f32>();
+        if i > start && (i - start == TAG_KEYS.len() || used + label > budget) {
+            if selected < i {
+                return start..i;
+            }
+            start = i;
+            used = 0.;
+        }
+        used += label;
+    }
+    start..names.len()
+}
+
 // Work from the rendered order: highlighted labels may have moved to the front.
 fn tag_at(labels: &str, index: usize) -> Option<&str> {
     let before = labels.get(..index)?;
@@ -4543,6 +4625,23 @@ fn scroll_target(offset: f64, target: f64, delta: f64, extent: f64, precise: boo
 #[cfg(test)]
 mod tests {
     use super::{Duration, ListMove, ease, scroll_target, visible_centers};
+    #[test]
+    fn tag_pages_keep_one_slot_per_label_at_all_widths() {
+        let mut names = vec!["开发".to_string(); 20];
+        names[3] = "很长的标签".repeat(20);
+        assert_eq!(super::tag_page(&[], 0, 360.), 0..0);
+        for width in [320., 360., 580., 1200., 1920.] {
+            for i in 0..names.len() {
+                let page = super::tag_page(&names, i, width);
+                assert!(page.contains(&i));
+                assert!(page.len() <= super::TAG_KEYS.len());
+                assert_eq!(super::tag_page(&names, page.start, width), page);
+            }
+            assert_eq!(super::tag_page(&names, 3, width), 3..4);
+        }
+        assert_eq!(super::tag_page(&names, 5, 1920.), 4..13);
+    }
+
     #[test]
     fn tag_hit_uses_rendered_label_order_and_utf8_boundaries() {
         let matcher = super::Search {
