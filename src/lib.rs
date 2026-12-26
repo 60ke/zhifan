@@ -28,6 +28,11 @@ pub fn path() -> Result<PathBuf> {
 }
 
 pub struct History(Connection);
+
+/// Exclusive boundary in newest-first order: creation time, promotion order, ID.
+/// This position is never used as evidence of a sharing grant.
+pub type SharedCursor = [i64; 3];
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Clip {
     pub id: i64,
@@ -320,20 +325,60 @@ impl History {
     }
 
     fn shared_results(&self, matcher: search::Matcher, limit: usize) -> Result<Vec<Clip>> {
+        Ok(self.shared_rows(matcher, limit, None, false)?.0)
+    }
+
+    pub fn shared_page(
+        matcher: search::Matcher,
+        limit: usize,
+        before: Option<SharedCursor>,
+    ) -> Result<(Vec<Clip>, Option<SharedCursor>)> {
+        Self::reader(&path()?)?.shared_rows(matcher, limit, before, true)
+    }
+
+    fn shared_rows(
+        &self,
+        matcher: search::Matcher,
+        limit: usize,
+        before: Option<SharedCursor>,
+        lookahead: bool,
+    ) -> Result<(Vec<Clip>, Option<SharedCursor>)> {
         ensure!((1..=20).contains(&limit), "无效结果数量");
+        // Older databases have no promotion order. Use zero in the cursor
+        // without requiring the GUI to migrate a read-only database.
+        let promoted = capture::has_ordinal(&self.0)?;
+        let ordinal = if promoted { "ordinal" } else { "0" };
         let mut sql = format!(
-            "SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL {}",
+            "SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL,created,{ordinal} {}",
             self.shared_scope()?
         );
+        let mut args = Vec::new();
+        if let Some(cursor) = before {
+            sql.push_str(&format!(" AND (created,{ordinal},id) < (?,?,?)"));
+            args.extend(cursor);
+        }
         matcher.append_condition(&self.0, &mut sql)?;
-        if capture::has_ordinal(&self.0)? {
+        if promoted {
             sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC LIMIT ?");
         } else {
             sql.push_str(" ORDER BY created DESC,id DESC LIMIT ?");
         }
+        args.push(limit as i64 + i64::from(lookahead));
         let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map([limit], Clip::from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
+        let mut items = Vec::with_capacity(limit);
+        let mut last = None;
+        while let Some(row) = rows.next()? {
+            if items.len() == limit {
+                return Ok((items, last));
+            }
+            let clip = Clip::from_row(row)?;
+            if lookahead && items.len() + 1 == limit {
+                last = Some([row.get(8)?, row.get(9)?, clip.id]);
+            }
+            items.push(clip);
+        }
+        Ok((items, None))
     }
     // Both search and direct reads check the grant in the same statement
     // that fetches the text. Do not trust an ID from an earlier search.

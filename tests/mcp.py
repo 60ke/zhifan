@@ -57,6 +57,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert read(4) == ["public"]
         assert page(2)["body"] == "public"
         assert page(1) is None and page(99) is None
+        # A database predating both timed grants and promotion order.
+        db.execute("INSERT INTO clips VALUES(8,'legacy','tag',0,1,0)")
+        db.commit()
+        legacy = tool("search_history", query="", cursor="", limit=1)
+        assert legacy["items"][0]["body"] == "legacy"
+        rest = tool("search_history", query="", cursor=legacy["next_cursor"])
+        assert [c["id"] for c in rest["items"]] == [2] and rest["next_cursor"] is None
+        db.execute("DELETE FROM clips WHERE id=8")
         db.execute("UPDATE clips SET shared=0")
         db.commit()
         assert read(5) == []
@@ -164,6 +172,46 @@ with tempfile.TemporaryDirectory() as tmp:
         db.commit()
         assert page(7, offset=3) is None
         print("MCP excerpts, Unicode paging, limits, revocation, retention and disable OK")
+        db.executescript("""
+        UPDATE settings SET value='on' WHERE key='mcp';
+        ALTER TABLE clips ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0;
+        """)
+        now = db.execute("SELECT unixepoch()").fetchone()[0]
+        db.executemany("INSERT INTO clips VALUES(?,?, '分页',0,1,?,0,?)",
+                       [(i, f"记录 {i} 🌙", now, i % 3) for i in range(100, 146)])
+        db.commit()
+        order = sorted(range(100, 146), key=lambda i: (i % 3, i), reverse=True)
+
+        def results(cursor="", **args):
+            return tool("search_history", query="#分页 记录", cursor=cursor, **args)
+
+        legacy_array = tool("search_history", query="#分页 记录")
+        assert [c["id"] for c in legacy_array] == order[:20]
+        first = results(preview_chars=2)
+        assert [c["id"] for c in first["items"]] == order[:20]
+        assert all(c["body"] == "记录" and c["next_offset"] == 2 for c in first["items"])
+        cursor = first["next_cursor"]
+        assert isinstance(cursor, str) and cursor
+        # A new head and a deleted boundary must not shift the next page.
+        db.execute("DELETE FROM clips WHERE id=?", (order[19],))
+        db.execute("INSERT INTO clips VALUES(200,'记录 new','分页',0,1,?,0,0)", (now + 1,))
+        db.execute("UPDATE clips SET shared=0 WHERE id=?", (order[20],))
+        db.execute("UPDATE clips SET shared=0,share_until=unixepoch()-1 WHERE id=?", (order[21],))
+        db.execute("INSERT INTO images VALUES(?, X'00')", (order[22],))
+        db.execute("UPDATE clips SET created=unixepoch()-8*86400 WHERE id=?", (order[23],))
+        db.commit()
+        second = results(cursor, limit=11)
+        assert [c["id"] for c in second["items"]] == order[24:35]
+        last = results(second["next_cursor"], limit=11)
+        assert [c["id"] for c in last["items"]] == order[35:]
+        assert last["next_cursor"] is None
+        assert results()["items"][0]["id"] == 200
+        for invalid in ("bad", "[1,2]", "[1,2,3,4]", "[1,2,null]", " " * 81):
+            assert "Invalid cursor" in tool("search_history", error=True, query="", cursor=invalid)
+        db.execute("UPDATE settings SET value='off' WHERE key='mcp'")
+        db.commit()
+        assert results(cursor) == {"items": [], "next_cursor": None}
+        print("MCP search pages: legacy schema, ties, insert, deletion, live grants and disable OK")
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         print("MCP stdio permissions OK")
