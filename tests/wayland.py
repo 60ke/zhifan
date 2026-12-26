@@ -89,6 +89,8 @@ async def exercise(bus, watcher, path):
     await copy("知返 Wayland".encode())
     assert clips() == [("知返 Wayland",)], clips()
     image = (Path(__file__).resolve().parents[1] / "design" / "B0.png").read_bytes()
+    await copy(image[:-10], "--type", "image/png")
+    assert clips() == [("知返 Wayland",)], "truncated PNG created a record"
     await copy(image, "--type", "image/png")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT png FROM images").fetchone()[0] == image

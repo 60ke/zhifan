@@ -945,8 +945,10 @@ impl Panel {
         match a {
             Copy(id) | CopyOnly(id) => {
                 let content = if db.is_image(id)? {
-                    let image = Image::from_bytes(ImageFormat::Png, db.png(id)?);
-                    model.update(cx, |m, cx| m.output.write(&image, cx))?;
+                    let bytes = db.png(id)?;
+                    zhifan::validate_png_bounds(&bytes)?;
+                    let image = Arc::new(ClipboardPng::Stored(bytes));
+                    model.update(cx, |m, cx| m.output.write(image.bytes(), cx))?;
                     Content::Png(image)
                 } else {
                     // Another window can edit the row while the user reads.
@@ -1103,7 +1105,8 @@ impl Panel {
                 }
             }
             SaveClipboard => {
-                let content = read(cx).ok_or_else(|| anyhow::anyhow!("请先复制文本或 PNG"))?;
+                let content =
+                    read(cx).ok_or_else(|| anyhow::anyhow!("请先复制文本或完整的静态 PNG"))?;
                 content.save(db)?;
                 self.message = "已存到本地".into();
                 self.selected = 0;

@@ -8,7 +8,7 @@ pub struct ImageWriter {
 
 impl ImageWriter {
     #[cfg(target_os = "linux")]
-    pub fn write(&mut self, image: &gpui::Image, _: &gpui::App) -> anyhow::Result<()> {
+    pub fn write(&mut self, bytes: &[u8], _: &gpui::App) -> anyhow::Result<()> {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             use std::{
                 io::Write,
@@ -19,7 +19,7 @@ impl ImageWriter {
                 .args(["--type", "image/png"])
                 .stdin(Stdio::piped())
                 .spawn()?;
-            let result = child.stdin.take().unwrap().write_all(&image.bytes);
+            let result = child.stdin.take().unwrap().write_all(bytes);
             let status = child.wait()?;
             result?;
             anyhow::ensure!(status.success(), "wl-copy 写入失败");
@@ -29,14 +29,15 @@ impl ImageWriter {
             }
             let owner = self.owner.as_ref().unwrap();
             let target = owner.setter.get_atom("image/png")?;
-            owner.store(owner.setter.atoms.clipboard, target, image.bytes.clone())?;
+            owner.store(owner.setter.atoms.clipboard, target, bytes.to_vec())?;
         }
         Ok(())
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn write(&mut self, image: &gpui::Image, cx: &gpui::App) -> anyhow::Result<()> {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(image));
+    pub fn write(&mut self, bytes: &[u8], cx: &gpui::App) -> anyhow::Result<()> {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
         Ok(())
     }
 }

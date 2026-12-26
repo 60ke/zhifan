@@ -2,7 +2,7 @@
 // worker even when the clipboard is idle. No primary-selection reads.
 use super::{Content, Model, Session};
 use anyhow::{Result, ensure};
-use gpui::{Context, Image, ImageFormat, Task};
+use gpui::{Context, Task};
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
     collections::HashMap,
@@ -219,8 +219,7 @@ fn receive(mut stream: UnixStream, mime: &str) -> Result<Content> {
         bytes.extend_from_slice(&buf[..n]);
     }
     if image {
-        zhifan::validate_png_bounds(&bytes)?;
-        Ok(Content::Png(Image::from_bytes(ImageFormat::Png, bytes)))
+        Content::png(bytes)
     } else {
         let text = String::from_utf8(bytes)?;
         ensure!(!text.trim().is_empty(), "空文本");

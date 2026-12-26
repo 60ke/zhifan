@@ -1,5 +1,5 @@
 //! Optional move-to-front for automatic captures. Explicit saves create new clips.
-use crate::{History, validate_png_bounds};
+use crate::{CheckedPng, History, validate_png};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
@@ -104,8 +104,14 @@ impl History {
                 !body.trim().is_empty() && body.len() <= 262144,
                 "内容为空或超过 256 KiB"
             ),
-            Item::Png(bytes) => validate_png_bounds(bytes)?,
+            Item::Png(bytes) => validate_png(bytes)?,
         }
+        self.capture_validated(item)
+    }
+    pub fn capture_checked_png(&self, png: &CheckedPng) -> Result<i64> {
+        self.capture_validated(Item::Png(png.bytes()))
+    }
+    fn capture_validated(&self, item: Item<'_>) -> Result<i64> {
         let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
         let id = if self.setting("repeat").as_deref() == Some("recent")
             && let Some(id) = self.recent_match(item)?

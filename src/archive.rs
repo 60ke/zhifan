@@ -1,5 +1,5 @@
 // User-selected JSON files only. Never follow file URLs or import settings or sharing grants.
-use super::History;
+use super::{History, validate_png};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::params;
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufWriter, Cursor, Read, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
 };
 
@@ -97,28 +97,6 @@ fn decode(value: &str, limit: usize) -> Result<Vec<u8>> {
     let bytes = STANDARD.decode(value)?;
     ensure!(bytes.len() <= limit, "单条内容过大");
     Ok(bytes)
-}
-
-fn validate_png(bytes: &[u8]) -> Result<()> {
-    super::validate_png_bounds(bytes)?;
-    let mut decoder = png::Decoder::new_with_limits(
-        Cursor::new(bytes),
-        png::Limits {
-            bytes: 64 * 1024 * 1024,
-        },
-    );
-    decoder.ignore_checksums(false);
-    let mut reader = decoder.read_info()?;
-    let info = reader.info();
-    ensure!(
-        info.width.saturating_mul(info.height) <= 12_000_000 && info.animation_control.is_none(),
-        "图片尺寸超限或为动画"
-    );
-    let size = reader.output_buffer_size().context("图片尺寸无效")?;
-    ensure!(size <= 96_000_000, "图片过大");
-    reader.next_frame(&mut vec![0; size])?;
-    reader.finish()?;
-    Ok(())
 }
 
 impl History {

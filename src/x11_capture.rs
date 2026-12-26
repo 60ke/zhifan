@@ -2,7 +2,7 @@
 //! selection listener, requestor, cancellation socket and bounded delivery queue.
 use super::{Content, Model, Session};
 use anyhow::{Result, ensure};
-use gpui::{Context, Image, ImageFormat, Task};
+use gpui::{Context, Task};
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
     os::unix::net::UnixStream,
@@ -379,13 +379,10 @@ impl<'a> Reader<'a> {
             bytes.extend_from_slice(&reply.value);
         }
         if image {
-            if zhifan::validate_png_bounds(&bytes).is_err() {
-                return Ok(Sample::SkippedPng);
-            }
-            return Ok(Sample::Value(Content::Png(Image::from_bytes(
-                ImageFormat::Png,
-                bytes,
-            ))));
+            return Ok(match Content::png(bytes) {
+                Ok(content) => Sample::Value(content),
+                Err(_) => Sample::SkippedPng,
+            });
         }
         let text = if reply.type_ == u32::from(AtomEnum::STRING) {
             bytes.into_iter().map(char::from).collect()

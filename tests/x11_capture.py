@@ -105,6 +105,15 @@ async def test(bus, watcher, path, app):
         print(f"PNG requests: at startup {initial}, on change {after-initial}, "
               f"during 6.1s idle {owner.reads-after}", flush=True)
         assert initial == 0 and after == 1 and owner.reads == after
+        original = owner.payload
+        for damaged in (original[:33], original[:-10]):
+            owner.payload = damaged
+            before = owner.reads
+            owner.claim()
+            await asyncio.sleep(0.35)
+            assert owner.reads > before and len(clips()) == 1 and workers() == 1
+        print("Truncated PNGs skipped without pausing X11 recording")
+        owner.payload = original
         # A valid PNG signature with an oversized canvas must not turn off recording.
         owner.payload = owner.payload[:16] + struct.pack(">I", 200000) + owner.payload[20:]
         owner.claim()

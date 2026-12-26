@@ -71,6 +71,42 @@ pub fn validate_png_bounds(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Decode all rows without allocating a full raster. Preserve the original
+/// compressed bytes, including color metadata, for clipboard round trips.
+fn validate_png(bytes: &[u8]) -> Result<()> {
+    validate_png_bounds(bytes)?;
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits {
+            bytes: 64 * 1024 * 1024,
+        },
+    );
+    decoder.ignore_checksums(false);
+    let mut reader = decoder.read_info().context("PNG 文件头无效")?;
+    ensure!(
+        reader.info().animation_control.is_none(),
+        "暂不支持动态 PNG"
+    );
+    while reader.next_row().context("PNG 像素数据损坏")?.is_some() {}
+    reader.finish().context("PNG 不完整或校验失败")?;
+    Ok(())
+}
+
+/// Only the validating constructor can issue an immutable checked payload.
+/// Linux collectors can transfer it to the UI without a second decode.
+#[derive(PartialEq)]
+pub struct CheckedPng(Vec<u8>);
+
+impl CheckedPng {
+    pub fn new(bytes: Vec<u8>) -> Result<Self> {
+        validate_png(&bytes)?;
+        Ok(Self(bytes))
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 fn checked_tags(body: &str, tags: &str) -> Result<String> {
     ensure!(
         !body.trim().is_empty() && body.len() <= 262144,
@@ -147,6 +183,13 @@ impl History {
     }
 
     pub fn save_png(&self, bytes: &[u8], label: &str, tags: &str) -> Result<i64> {
+        validate_png(bytes)?;
+        self.save_valid_png(bytes, label, tags)
+    }
+    pub fn save_checked_png(&self, png: &CheckedPng, label: &str, tags: &str) -> Result<i64> {
+        self.save_valid_png(png.bytes(), label, tags)
+    }
+    fn save_valid_png(&self, bytes: &[u8], label: &str, tags: &str) -> Result<i64> {
         let tx = self.0.unchecked_transaction()?;
         let id = self.save(None, label, tags)?;
         self.attach_png(id, bytes)?;
@@ -262,6 +305,33 @@ mod tests {
             bytes[20..24].copy_from_slice(&h.to_be_bytes());
             assert_eq!(validate_png_bounds(&bytes).is_ok(), allowed);
         }
+    }
+
+    #[test]
+    fn invalid_png_never_leaves_a_caption_or_archive_id() -> Result<()> {
+        let h = store();
+        let image = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
+        let mut bad_crc = image.to_vec();
+        let pos = bad_crc.windows(4).position(|b| b == b"IDAT").unwrap();
+        let size = u32::from_be_bytes(bad_crc[pos - 4..pos].try_into()?) as usize;
+        bad_crc[pos + 4 + size] ^= 1;
+        for bytes in [&image[..33], &image[..image.len() - 10], &bad_crc[..]] {
+            assert!(validate_png_bounds(bytes).is_ok());
+            assert!(CheckedPng::new(bytes.to_vec()).is_err());
+            assert!(h.save_png(bytes, "broken", "").is_err());
+            assert!(h.capture(capture::Item::Png(bytes)).is_err());
+        }
+        for table in ["clips", "images", "archive_ids"] {
+            assert_eq!(
+                h.0.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+        }
+        let checked = CheckedPng::new(image.to_vec())?;
+        let id = h.capture_checked_png(&checked)?;
+        assert_eq!(h.png(id)?, image);
+        Ok(())
     }
 
     #[test]

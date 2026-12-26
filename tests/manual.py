@@ -41,6 +41,9 @@ def check(app, tmp, trace):
     save()
     assert rows() == [("手动保存", 0, None)]
     png = (Path(__file__).resolve().parents[1] / "design/B0.png").read_bytes()
+    run("wl-copy", "--type", "image/png", input=png[:-10])
+    save()
+    assert len(rows()) == 1, "manual save accepted a truncated PNG"
     run("wl-copy", "--type", "image/png", input=png)
     assert len(rows()) == 1
     save()
