@@ -133,10 +133,16 @@ impl CheckedPng {
             let stride = reader.output_line_size(width).context("图片尺寸超限")?;
             for row in data.chunks_exact_mut(stride) {
                 ensure!(keep(), "图片请求已取消");
-                reader.read_row(row)?.context("PNG 缺少像素行")?;
+                reader
+                    .read_row(row)
+                    .context("PNG 像素数据损坏")?
+                    .context("PNG 缺少像素行")?;
             }
             // Flush the last IDAT before checking the rest of the stream.
-            ensure!(reader.next_row()?.is_none(), "PNG 像素行超限");
+            ensure!(
+                reader.next_row().context("PNG 像素数据损坏")?.is_none(),
+                "PNG 像素行超限"
+            );
         }
         ensure!(keep(), "图片请求已取消");
         reader.finish().context("PNG 不完整或校验失败")?;

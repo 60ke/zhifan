@@ -56,6 +56,7 @@ enum Command {
     Grant(Term),
     Mcp(bool),
     Archive(ArchiveAction),
+    RetryImage(i64),
     Repair(i64),
     ResolveRepair(bool),
     Cleanup(&'static str),
@@ -1403,7 +1404,7 @@ impl Panel {
                             .full(id)
                             .ok_or_else(|| anyhow::anyhow!("图片加载中，请稍后再复制"))?
                             .as_ref()
-                            .ok_or_else(|| anyhow::anyhow!("图片无法读取，未复制"))?;
+                            .map_err(|reason| anyhow::anyhow!("未复制 · {reason}"))?;
                         Content::Png(photo.original.clone())
                     }
                     _ if db.is_image(id)? => {
@@ -1630,6 +1631,16 @@ impl Panel {
                     } else {
                         reader.act(action);
                     }
+                }
+                return Ok(());
+            }
+            RetryImage(id) => {
+                if matches!(self.preview, Some((shown, _, true)) if shown == id)
+                    && matches!(self.images.full(id), Some(Err(_)))
+                {
+                    // Drop the cached failure and thumbnail. The next render
+                    // requests a fresh read without replaying a prior copy.
+                    self.images.invalidate(id, w);
                 }
                 return Ok(());
             }
@@ -2318,6 +2329,13 @@ impl Render for Panel {
                         return;
                     }
                     let action = match key {
+                        "f5" if *image
+                            && !e.is_held
+                            && *mods == Modifiers::default()
+                            && matches!(p.images.full(*id), Some(Err(_))) =>
+                        {
+                            RetryImage(*id)
+                        }
                         "space" => Back,
                         "enter" if *mods == Modifiers::default() => Copy(*id),
                         "e" => Edit(*id, false),
@@ -2763,7 +2781,7 @@ impl Render for Panel {
                     .child(btn("−", Zoom(Out)))
                     .child(btn("+", Zoom(In)))
                     .child(btn("从备份修复", Repair(*id)).text_color(rgb(accent)));
-                if let Some(Some(photo)) = self.images.full(*id)
+                if let Some(Ok(photo)) = self.images.full(*id)
                     && w.viewport_size().width >= px(720.)
                 {
                     bar = bar.child(div().text_size(px(12.)).text_color(rgb(muted)).child(
@@ -2805,10 +2823,21 @@ impl Render for Panel {
             return root.child(bar).child(if *image {
                 self.images.request(*id, true, &m.db_path, w, cx);
                 match self.images.full(*id) {
-                    Some(Some(image)) => {
-                        content.child(self.images.viewer.render(image.clone(), cx))
-                    }
-                    Some(None) => content.child("无法读取图片"),
+                    Some(Ok(image)) => content.child(self.images.viewer.render(image.clone(), cx)),
+                    Some(Err(reason)) => content
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .items_center()
+                        .gap_2()
+                        .child(format!("无法读取图片 · 本地 ID {id}"))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(muted))
+                                .child(reason.clone()),
+                        )
+                        .child(btn("重新加载 · F5", RetryImage(*id)).text_color(rgb(accent))),
                     None => content.child("正在加载图片…"),
                 }
                 .into_any_element()

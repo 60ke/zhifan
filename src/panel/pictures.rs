@@ -31,10 +31,12 @@ impl Loading {
     }
 }
 
+type FullPhoto = Result<Arc<Photo>, String>;
+
 #[derive(Default)]
 pub(super) struct Pictures {
     thumbnails: HashMap<i64, Option<Arc<RenderImage>>>,
-    full: Option<(i64, Option<Arc<Photo>>)>,
+    full: Option<(i64, FullPhoto)>,
     pub viewer: Viewer,
     pub list_copy: Option<gpui::Task<()>>,
     pub pending_copy: Option<(super::Command, std::time::Instant)>,
@@ -89,7 +91,7 @@ impl Pictures {
         self.thumbnails.get(&id)?.as_ref()
     }
 
-    pub fn full(&self, id: i64) -> Option<&Option<Arc<Photo>>> {
+    pub fn full(&self, id: i64) -> Option<&FullPhoto> {
         self.full.as_ref().filter(|v| v.0 == id).map(|v| &v.1)
     }
 
@@ -104,7 +106,7 @@ impl Pictures {
         for image in self.thumbnails.drain().filter_map(|(_, item)| item) {
             cx.drop_image(image, None);
         }
-        if let Some((_, Some(photo))) = self.full.take() {
+        if let Some((_, Ok(photo))) = self.full.take() {
             for (_, _, tile) in &photo.tiles {
                 cx.drop_image(tile.clone(), None);
             }
@@ -136,7 +138,7 @@ impl Pictures {
             job.cancel();
         }
         self.pending_copy = None;
-        if let Some((_, Some(photo))) = self.full.take() {
+        if let Some((_, Ok(photo))) = self.full.take() {
             for (_, _, tile) in &photo.tiles {
                 retire(window, tile.clone());
             }
@@ -199,7 +201,8 @@ impl Pictures {
                 }
                 if full {
                     if p.preview.as_ref().is_some_and(|v| v.0 == id) {
-                        p.images.full = Some((id, image.ok().map(Arc::new)));
+                        p.images.full =
+                            Some((id, image.map(Arc::new).map_err(|err| err.to_string())));
                         if let Some((action, pressed)) = p.images.pending_copy.take()
                             && w.is_window_active()
                             && p.focus.is_focused(w)

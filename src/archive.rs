@@ -153,8 +153,13 @@ impl History {
         {
             let mut writer = BufWriter::new(temp.as_file_mut());
             writer.write_all(br#"{"format":"zhifan-1","items":["#)?;
+            // Never pass oversized blobs through the sorter. NULL means text;
+            // a malformed image must instead take the invalid PNG path.
             let mut stmt = tx.prepare(
-                "SELECT a.origin,c.created,c.body,c.tags,c.favorite,i.png,c.id FROM clips c
+                "SELECT a.origin,c.created,c.body,c.tags,c.favorite,
+                 CASE WHEN i.id IS NULL THEN NULL
+                      WHEN typeof(i.png)='blob' AND length(i.png)<=8388608 THEN i.png
+                      ELSE X'' END,c.id FROM clips c
                  LEFT JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id
                  WHERE ?1 IS NULL OR c.favorite<>0 OR c.created>=?1
                  ORDER BY c.created,c.ordinal,c.id",

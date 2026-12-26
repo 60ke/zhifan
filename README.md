@@ -300,6 +300,10 @@ zhifan --import "$HOME/pasto-export.json"
 
 #### 遇到损坏的旧图片
 
+图片预览失败时会显示本地 ID 和读取失败的原因。若原图已经修复或读取故障已排除，可点击「重新加载」或按 F5 重试。重试只更新预览，剪贴板保持原样。请在看到图片后再次按 Ctrl+C 复制。
+
+超过 8 MiB 的本地图片和存储格式异常的图片也按无效图片处理。导出时先检查大小和存储类型，跳过时不会把图片说明单独写成文本记录。
+
 普通导出会停止并报告首张无效 PNG 的本地 ID。需要先备份其余记录时，在设置中选择[「跳过坏图导出」](design/runtime-recoverable.png)，或使用以下命令。
 
 ```sh
@@ -353,6 +357,7 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | Ctrl+Shift+C（macOS 也可用 ⌘Shift+C） | 文本预览中复制全文，保留选区 |
 | Ctrl+A、Ctrl+C（macOS 也可用 ⌘A、⌘C） | 文本预览中全选、复制选区 |
 | ↑、↓、Page Up、Page Down、Home、End | 文本预览中滚动、翻页、跳到开头或结尾 |
+| F5 | 图片预览失败时重新读取原图 |
 | 0、W、1 | 图片预览中适应窗口、适应宽度、按屏幕物理像素 1∶1 显示 |
 | +、− | 图片预览中放大、缩小 |
 | 方向键、Page Up、Page Down、Home、End | 图片预览中平移、翻页、跳到顶部或底部 |

@@ -232,3 +232,24 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--import", archive, False)
     assert not invalid.exists()
     print("Retention honored without cleanup, favorites kept, full verification and later restore OK")
+
+    data = root / "oversized"
+    run("--import", archive)
+    db_path = data / "zhifan/history.db"
+    with sqlite3.connect(db_path) as db:
+        large = db.execute("SELECT id FROM images").fetchone()[0]
+        db.execute("UPDATE images SET png=zeroblob(8388609)")
+        db.execute("UPDATE clips SET body='large caption' WHERE id=?", (large,))
+        malformed = db.execute("INSERT INTO clips(body) VALUES('bad caption')").lastrowid
+        db.execute("INSERT INTO images VALUES(?, 'invalid storage')", (malformed,))
+    run("--export", invalid, False)
+    assert not invalid.exists()
+    recovered = root / "without-invalid-images.json"
+    result = run("--export-recoverable", recovered)
+    assert "跳过 2 张" in result, result
+    output = json.loads(recovered.read_bytes())
+    assert set(output["omittedPngIds"]) == {large, malformed}
+    assert len(output["items"]) == 2 and b"caption" not in recovered.read_bytes()
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT length(png) FROM images WHERE id=?", (large,)).fetchone() == (8388609,)
+    print("Oversized and non-blob PNGs omitted without exporting captions or modifying originals")

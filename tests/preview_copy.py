@@ -73,6 +73,26 @@ def check(path):
             key("Return")
             expect("one")
             key("Escape")
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE images SET png=zeroblob(8388609) WHERE id=3")
+        time.sleep(1.5)
+        key("Home")
+        burst("space", "Return")
+        time.sleep(0.7)
+        expect("one")
+        key("F5")
+        time.sleep(0.5)
+        expect("one")
+        set_image(first)
+        key("Control_L", "c")  # cached failure until explicitly reloaded
+        expect("one")
+        key("F5")
+        time.sleep(0.8)
+        expect("one")  # retry never replays the earlier copy
+        key("Control_L", "c")
+        expect_png(first)
+        key("Escape")
+        print(f"{width}px: oversized image, safe retry and exact subsequent copy OK")
         print(f"{width}px: PNG snapshot, reopen and broken-image copy guard OK")
 
 
