@@ -81,6 +81,31 @@ with tempfile.TemporaryDirectory() as tmp:
         with sqlite3.connect(path) as db:
             db.execute("INSERT INTO settings VALUES('paste','on')")
             db.execute("INSERT INTO settings VALUES('edge','右侧')")
+        # A modifier-only check misses a held wake letter. Do not inject
+        # Ctrl+V over it or synthesize a release for the user's physical V.
+        for letter in dict.fromkeys((binding, "v")):
+            summon()
+            root.clipboard_clear()
+            root.clipboard_append("sentinel")
+            pump(0.15)
+            held = d.keysym_to_keycode(ord(letter))
+            enter = d.keysym_to_keycode(XK.XK_Return)
+            xtest.fake_input(d, X.KeyPress, held)
+            xtest.fake_input(d, X.KeyPress, enter)
+            xtest.fake_input(d, X.KeyRelease, enter)
+            d.sync()
+            try:
+                pump(0.3)
+                assert focus() == target, (focus(), target)
+                assert not entry.get(), (letter, entry.get())
+                assert root.clipboard_get() == "Zhifan 知返"
+                assert d.query_keymap()[held // 8] & (1 << (held % 8))
+            finally:
+                xtest.fake_input(d, X.KeyRelease, held)
+                d.sync()
+            pump(0.2)
+            assert not entry.get(), "release must not replay a cancelled paste"
+        print(f"Held {binding.upper()} or V cancels injection and preserves the copied text")
         summon()
         assert panel.get_geometry().width < d.screen().width_in_pixels / 2
         def mark_clipboard():

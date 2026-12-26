@@ -18,6 +18,7 @@ unsafe extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementCopyAttributeValue(app: CFTypeRef, key: CFStringRef, out: *mut CFTypeRef) -> i32;
     fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventCreateKeyboardEvent(
         source: *const std::ffi::c_void,
         key: u16,
@@ -97,7 +98,12 @@ impl Target {
         }
         unsafe {
             // Combined session state, Shift / Control / Option / Command.
-            if CGEventSourceFlagsState(0) & (0xf << 17) != 0 {
+            // ANSI V, B and Z are the physical keys used by the hotkey manager.
+            if CGEventSourceFlagsState(0) & (0xf << 17) != 0
+                || [9, 11, 6]
+                    .into_iter()
+                    .any(|key| CGEventSourceKeyState(0, key))
+            {
                 return false;
             }
             for e in [down, up] {

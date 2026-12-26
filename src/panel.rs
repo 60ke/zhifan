@@ -868,6 +868,7 @@ impl Panel {
     }
     fn disarm_paste(&mut self) {
         // Switching to a management surface ends the direct-paste session.
+        self.pending_paste.cancel();
         #[cfg(target_os = "linux")]
         {
             if let Some(d) = &mut self.desktop {
@@ -1432,6 +1433,16 @@ impl Panel {
     ) -> anyhow::Result<()> {
         use Command::*;
         let model = self.model.clone();
+        // The history window can change the wake/paste policy while the
+        // hidden dock still owns a delayed paste. Revoke it before writing.
+        if self.history
+            && matches!(a, Settings | Set(..))
+            && let Some(dock) = model.read(cx).windows[0]
+                .as_ref()
+                .and_then(|(_, weak)| weak.upgrade())
+        {
+            dock.update(cx, |panel, _| panel.disarm_paste());
+        }
         let db = &model.read(cx).db;
         match a {
             Copy(id) | CopyOnly(id) => {

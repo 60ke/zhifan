@@ -370,7 +370,7 @@ impl Desktop {
         if !paste {
             return Ok(());
         }
-        let Shortcut { ctrl, v, .. } = self
+        let Shortcut { ctrl, v, key } = self
             .shortcut
             .ok_or_else(|| anyhow::anyhow!("快捷键不可用"))?;
         xtest::get_version(&**c, 2, 2)?.reply()?;
@@ -380,6 +380,15 @@ impl Desktop {
             ensure!(c.get_input_focus()?.reply()?.focus == target, "目标已改变");
             let mask = c.query_pointer(self.root)?.reply()?.mask;
             ensure!(u16::from(mask) & 0xed == 0, "请先松开组合键");
+            // Pointer masks only cover modifiers. A held V would otherwise
+            // be released by our synthetic Ctrl+V, even for a B/Z binding.
+            let down = c.query_keymap()?.reply()?.keys;
+            for code in [key, v] {
+                ensure!(
+                    down[usize::from(code / 8)] & (1 << (code % 8)) == 0,
+                    "请先松开唤醒键和 V"
+                );
+            }
             for (ty, key) in [
                 (KEY_PRESS_EVENT, ctrl),
                 (KEY_PRESS_EVENT, v),
