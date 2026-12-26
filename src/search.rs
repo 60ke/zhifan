@@ -17,6 +17,31 @@ pub enum Filter {
     Shared,
 }
 
+// Kept only for the full history window. Pack variable-length native and
+// imported keys together to avoid one heap allocation per search result.
+#[derive(Default)]
+pub struct Origins {
+    keys: String,
+    offsets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+}
+
+impl Origins {
+    pub fn get(&self, id: i64) -> Option<&str> {
+        self.keys.get(self.offsets.get(&id)?.clone())
+    }
+    pub(crate) fn check(&self, id: i64, origin: &str) -> Result<()> {
+        anyhow::ensure!(self.get(id) == Some(origin), "选中记录已替换，请重新选择");
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all(db: &Connection) -> Result<Self> {
+        let mut origins = Self::default();
+        Search::default().scan(db, &Search::default().compile()?, Some(&mut origins))?;
+        Ok(origins)
+    }
+}
+
 pub type Identities = std::sync::Arc<[(i64, String)]>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,23 +96,42 @@ impl Search {
     }
 
     pub fn run(&self, path: &Path, alive: Weak<()>) -> Result<Vec<i64>> {
-        Ok(self.run_with_matcher(path, alive)?.0)
+        Ok(self.run_with_matcher(path, alive, false)?.0)
     }
 
-    pub fn run_with_matcher(&self, path: &Path, alive: Weak<()>) -> Result<(Vec<i64>, Matcher)> {
+    pub fn run_with_matcher(
+        &self,
+        path: &Path,
+        alive: Weak<()>,
+        history: bool,
+    ) -> Result<(Vec<i64>, Matcher, Origins)> {
         let conn = History::reader(path)?.0;
         conn.progress_handler(1000, Some(move || alive.strong_count() == 0));
         let matcher = self.compile()?;
-        Ok((self.scan(&conn, &matcher)?, matcher))
+        let mut origins = Origins::default();
+        Ok((
+            self.scan(&conn, &matcher, history.then_some(&mut origins))?,
+            matcher,
+            origins,
+        ))
     }
 
     #[cfg(test)]
     fn ids(&self, conn: &Connection) -> Result<Vec<i64>> {
-        self.scan(conn, &self.compile()?)
+        self.scan(conn, &self.compile()?, None)
     }
 
-    fn scan(&self, conn: &Connection, matcher: &Matcher) -> Result<Vec<i64>> {
-        let mut sql = String::from("SELECT id FROM clips WHERE 1");
+    fn scan(
+        &self,
+        conn: &Connection,
+        matcher: &Matcher,
+        mut origins: Option<&mut Origins>,
+    ) -> Result<Vec<i64>> {
+        let mut sql = String::from(if origins.is_some() {
+            "SELECT id,a.origin FROM clips LEFT JOIN archive_ids a ON a.clip_id=clips.id WHERE 1"
+        } else {
+            "SELECT id FROM clips WHERE 1"
+        });
         // Match both parts: a deleted local ID may have since been reused.
         let mut params = Vec::new();
         if let Some(rows) = &self.restored {
@@ -108,7 +152,15 @@ impl Search {
         matcher.clone().append_condition(conn, &mut sql)?;
         sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC");
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| r.get(0))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+            let id = r.get(0)?;
+            if let Some(map) = origins.as_deref_mut() {
+                let start = map.keys.len();
+                map.keys.push_str(r.get_ref(1)?.as_str()?);
+                map.offsets.insert(id, start..map.keys.len());
+            }
+            Ok(id)
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -399,7 +451,7 @@ impl History {
         };
         let matcher = search.compile()?;
         search
-            .scan(&self.0, &matcher)?
+            .scan(&self.0, &matcher, None)?
             .into_iter()
             .map(|id| matcher.preview(self, id))
             .collect()

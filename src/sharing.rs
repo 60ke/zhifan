@@ -167,15 +167,16 @@ mod tests {
         h.favorite(old)?;
         assert!(h.shared_query("old")?.is_empty());
         let ids = HashSet::from([timed, recent]);
+        let origins = crate::search::Origins::all(&h.0)?;
         assert_eq!(
-            History::apply_batch(&path, &ids, Change::Favorite(true), "")?,
+            History::apply_batch(&path, &ids, Change::Favorite(true), "", &origins)?,
             2
         );
         assert_eq!(h.shared_query("")?.len(), 1);
         assert_eq!(h.shared_query("")?[0].id, recent);
         h.grant(&h.review(timed)?, Term::UntilRevoked)?;
         assert_eq!(h.shared_query("")?.len(), 2);
-        History::apply_batch(&path, &ids, Change::Favorite(false), "")?;
+        History::apply_batch(&path, &ids, Change::Favorite(false), "", &origins)?;
         assert!(!h.list("timed", false)?[0].shared);
         assert!(h.grant(&h.review(timed)?, Term::Hour).is_err());
         assert_eq!(h.shared_query("")?[0].id, recent);

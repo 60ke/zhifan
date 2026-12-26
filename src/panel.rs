@@ -323,6 +323,7 @@ pub struct Panel {
     pending: Option<zhifan::cleanup::Plan>,
     images: pictures::Pictures,
     ids: Vec<i64>,
+    origins: Arc<zhifan::search::Origins>,
     cards: std::collections::HashMap<i64, Clip>,
     criteria: Search,
     matcher: zhifan::search::Matcher,
@@ -537,6 +538,7 @@ impl Panel {
             archiving: false,
             images: Default::default(),
             ids: vec![],
+            origins: Arc::default(),
             cards: Default::default(),
             criteria: Search {
                 restored: view.criteria.restored,
@@ -712,6 +714,9 @@ impl Panel {
             }
             // A quick Enter on wake must not copy a stale first row.
             self.ids = Vec::new();
+            if self.selection.ids.is_empty() {
+                self.origins = Arc::default();
+            }
             self.selected = 0;
             self.offset = 0.;
             self.target = 0.;
@@ -1345,6 +1350,7 @@ impl Panel {
             submit: None,
         });
         // An applied tag filter is already complete, unlike a phrase mid-typing.
+        let history = self.history;
         let debounce = changed && !criteria.text.is_empty() && self.picker.is_none();
         let path = self.model.read(cx).db_path.clone();
         cx.spawn_in(w, async move |weak, cx| {
@@ -1356,7 +1362,7 @@ impl Panel {
             }
             let cancel = alive.clone();
             let result = cx
-                .background_spawn(async move { criteria.run_with_matcher(&path, cancel) })
+                .background_spawn(async move { criteria.run_with_matcher(&path, cancel, history) })
                 .await;
             let _ = weak.update_in(cx, |p, w, cx| {
                 if alive.strong_count() == 0 {
@@ -1370,7 +1376,7 @@ impl Panel {
                     p.preview_favorite = p.model.read(cx).db.is_favorite(*id).ok();
                 }
                 match result {
-                    Ok((ids, matcher)) => {
+                    Ok((ids, matcher, origins)) => {
                         p.matcher = matcher;
                         let previous_head = p.deferred_first.take();
                         if let Some(Anchor { id, fraction }) = p.pending_location.take() {
@@ -1427,7 +1433,17 @@ impl Panel {
                         if p.selection.mode == Mode::Picking && ids != p.ids {
                             p.selection.finish_range();
                         }
+                        if !matches!(p.selection.mode, Mode::Saving | Mode::Off)
+                            && p.selection.ids.iter().any(|&id| {
+                                origins.get(id).is_some() && p.origins.get(id) != origins.get(id)
+                            })
+                        {
+                            p.selection.reset();
+                            p.selection.mode = Mode::Picking;
+                            p.message = "选中记录已替换，请重新选择".into();
+                        }
                         p.selection.reconcile(&ids);
+                        p.origins = Arc::new(origins);
                         p.ids = ids;
                     }
                     Err(e) => {

@@ -58,6 +58,18 @@ impl Review {
         )
     }
 
+    pub fn prepare_selection(
+        path: &Path,
+        ids: &HashSet<i64>,
+        origins: &crate::search::Origins,
+    ) -> Result<Self> {
+        let review = Self::prepare(path, ids)?;
+        for (id, record) in &review.records {
+            origins.check(*id, &record.origin)?;
+        }
+        Ok(review)
+    }
+
     pub fn prepare(path: &Path, ids: &HashSet<i64>) -> Result<Self> {
         let db = History::reader(path)?;
         let tx = db.0.unchecked_transaction()?;

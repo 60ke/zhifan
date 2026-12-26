@@ -288,14 +288,15 @@ impl Panel {
                     self.message = "选择已变化，请重新核对".into();
                     return;
                 }
+                let origins = self.origins.clone();
                 let path = self.model.read(cx).db_path.clone();
                 self.selection.mode = Mode::Merging;
                 self.selection.merge = Some(Merge::default());
                 self.selection.preparing = Some(cx.spawn(async move |weak, cx| {
                     let result = cx
-                        .background_spawn(
-                            async move { zhifan::History::merge_parts(&path, &ordered) },
-                        )
+                        .background_spawn(async move {
+                            zhifan::History::merge_parts(&path, &ordered, &origins)
+                        })
                         .await;
                     let _ = weak.update(cx, |p, cx| {
                         match result {
@@ -337,11 +338,14 @@ impl Panel {
                     return;
                 }
                 let ids = self.selection.ids.clone();
+                let origins = self.origins.clone();
                 let path = self.model.read(cx).db_path.clone();
                 self.selection.mode = Mode::Confirm;
                 self.selection.preparing = Some(cx.spawn(async move |weak, cx| {
                     let result = cx
-                        .background_spawn(async move { Review::prepare(&path, &ids) })
+                        .background_spawn(async move {
+                            Review::prepare_selection(&path, &ids, &origins)
+                        })
                         .await;
                     let _ = weak.update(cx, |p, cx| {
                         match result {
@@ -375,8 +379,10 @@ impl Panel {
                     return;
                 }
                 let ids = self.selection.ids.clone();
+                let origins = self.origins.clone();
                 let path = self.model.read(cx).db_path.clone();
                 let review = self.selection.review.take();
+                let before_save = origins.clone();
                 let tags = if mode == Mode::Tags {
                     self.tags.read(cx).value().to_string()
                 } else {
@@ -395,8 +401,10 @@ impl Panel {
                                     plan.confirm(&path, &ids).map(|n| (n, None))
                                 }
                                 (Change::Delete, None) => anyhow::bail!("请重新核对删除记录"),
-                                _ => zhifan::History::apply_batch(&path, &ids, change, &tags)
-                                    .map(|n| (n, None)),
+                                _ => zhifan::History::apply_batch(
+                                    &path, &ids, change, &tags, &origins,
+                                )
+                                .map(|n| (n, None)),
                             }
                         })
                         .await;
@@ -417,7 +425,14 @@ impl Panel {
                                 };
                             }
                             Err(err) => {
-                                if editor_delete {
+                                // A refresh during Saving may already have replaced the
+                                // displayed records. Never retry against those new identities.
+                                if editor_delete
+                                    || p.selection
+                                        .ids
+                                        .iter()
+                                        .any(|&id| before_save.get(id) != p.origins.get(id))
+                                {
                                     p.selection = Selection::default();
                                 } else {
                                     p.selection.mode = if mode == Mode::Tags {
