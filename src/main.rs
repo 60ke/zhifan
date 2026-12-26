@@ -210,7 +210,12 @@ enum Launch {
     Hotkey,
 }
 
-fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyhow::Result<()> {
+fn open(
+    model: Entity<Model>,
+    mode: Launch,
+    view: Option<panel::HistoryView>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     let history = mode == Launch::History;
     #[cfg(target_os = "linux")]
     let target = if mode == Launch::Summon {
@@ -233,7 +238,7 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
         && window
             .update(cx, |_, w, cx| {
                 panel.update(cx, |p, cx| {
-                    p.present(&query, w, cx);
+                    p.present(view.clone(), w, cx);
                     #[cfg(any(target_os = "windows", target_os = "macos"))]
                     {
                         p.arm_native(native.take(), w, cx);
@@ -281,7 +286,7 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
         } else {
             "知返"
         });
-        let panel = cx.new(|cx| panel::Panel::new(model.clone(), history, side, query, w, cx));
+        let panel = cx.new(|cx| panel::Panel::new(model.clone(), history, side, view, w, cx));
         #[cfg(target_os = "linux")]
         panel.update(cx, |p, cx| p.arm_sway(target, w, cx));
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -433,9 +438,7 @@ fn main() -> anyhow::Result<()> {
                     while events.recv().await.is_ok() {
                         if cx
                             .update(|cx| {
-                                if let Err(err) =
-                                    open(model.clone(), Launch::Hotkey, String::new(), cx)
-                                {
+                                if let Err(err) = open(model.clone(), Launch::Hotkey, None, cx) {
                                     eprintln!("快捷键唤醒失败 · {err}");
                                 }
                             })
@@ -463,7 +466,7 @@ fn main() -> anyhow::Result<()> {
                 while let Ok(request) = requests.recv().await {
                     if cx
                         .update(|cx| {
-                            if let Err(e) = open(model.clone(), request.mode, String::new(), cx) {
+                            if let Err(e) = open(model.clone(), request.mode, None, cx) {
                                 eprintln!("无法打开知返: {e}");
                             } else {
                                 wayland::activate(&model, request, cx);
@@ -484,13 +487,13 @@ fn main() -> anyhow::Result<()> {
             } else {
                 Launch::Panel
             },
-            String::new(),
+            None,
             cx,
         ) {
             eprintln!("{e:#}");
             cx.quit()
         } else if mode == Launch::History
-            && let Err(e) = open(model.clone(), Launch::History, String::new(), cx)
+            && let Err(e) = open(model.clone(), Launch::History, None, cx)
         {
             eprintln!("{e:#}")
         }

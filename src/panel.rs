@@ -67,6 +67,15 @@ enum Prompt {
     Delete(zhifan::deletion::Review),
 }
 
+// A dock request is distinct from reopening the existing history via tray or IPC.
+#[derive(Clone, Default)]
+pub(crate) struct HistoryView {
+    criteria: Search,
+    anchor: Option<i64>,
+    saved_results: Option<(Search, i64)>,
+    missing: bool,
+}
+
 struct Editor {
     original: zhifan::edit::Snapshot,
     body: Entity<InputState>,
@@ -217,11 +226,12 @@ impl Panel {
         model: Entity<Model>,
         history: bool,
         side: bool,
-        query: String,
+        view: Option<HistoryView>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = Self::search_field(query, w, cx);
+        let view = view.unwrap_or_default();
+        let search = Self::search_field(view.criteria.text, w, cx);
         let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
         cx.subscribe_in(&tags, w, |p, _, event, w, cx| {
             if p.selection.mode == Mode::Tags && matches!(event, InputEvent::PressEnter { .. }) {
@@ -302,8 +312,8 @@ impl Panel {
             history,
             side,
             realign: false,
-            starred: false,
-            filter: Kind::All,
+            starred: view.criteria.favorites,
+            filter: view.criteria.filter,
             preview: None,
             span: 0.,
             settings: false,
@@ -321,9 +331,9 @@ impl Panel {
             cards: Default::default(),
             criteria: Search::default(),
             matcher: Default::default(),
-            saved_results: None,
-            pending_location: None,
-            location_missing: false,
+            saved_results: view.saved_results,
+            pending_location: view.anchor,
+            location_missing: view.missing,
             searching: None,
             selected: 0,
             offset: 0.,
@@ -508,7 +518,7 @@ impl Panel {
                             if p.can_close(cx) {
                                 return true;
                             }
-                            p.present("", w, cx);
+                            p.present(None, w, cx);
                             false
                         })
                     })
@@ -520,7 +530,7 @@ impl Panel {
         });
     }
 
-    pub fn present(&mut self, query: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn present(&mut self, view: Option<HistoryView>, w: &mut Window, cx: &mut Context<Self>) {
         self.resume(w, cx);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
@@ -532,14 +542,14 @@ impl Panel {
             self.sway_target = None;
         }
         if self.history
-            && !query.is_empty()
+            && let Some(view) = view
             && self.picker.is_none()
             && self.editing.is_none()
             && self.review.is_none()
+            && !self.settings
+            && self.selection.mode == Mode::Off
         {
-            self.focus.focus(w);
-            self.search = Self::search_field(query.to_owned(), w, cx);
-            self.search_changed(w, cx);
+            self.restore_view(view, w, cx);
         }
         cx.notify();
         #[cfg(target_os = "linux")]
@@ -573,9 +583,11 @@ impl Panel {
                     self.tray_event(Event::Show, w, cx);
                 }
             }
-            Event::Show => self.present("", w, cx),
+            Event::Show => self.present(None, w, cx),
             Event::History => {
-                self.act(ShowHistory, w, cx);
+                if let Err(e) = open(self.model.clone(), Launch::History, None, cx) {
+                    self.message = e.to_string();
+                }
             }
             Event::Record(action) => {
                 self.act(Record(action), w, cx);
@@ -656,7 +668,7 @@ impl Panel {
             if let Err(e) = target.leave_panel() {
                 if copy {
                     self.message = format!("已复制，请手动粘贴 · {e}");
-                    self.present("", w, cx);
+                    self.present(None, w, cx);
                 }
                 return;
             }
@@ -671,7 +683,7 @@ impl Panel {
                         let _ = weak.update_in(cx, |p, w, cx| {
                             if p.hidden {
                                 p.message = format!("已复制，请手动粘贴 · {e}");
-                                p.present("", w, cx);
+                                p.present(None, w, cx);
                             }
                         });
                     }
@@ -745,19 +757,34 @@ impl Panel {
             }
             _ => return,
         };
-        self.focus.focus(w);
-        self.message.clear();
+        let view = HistoryView {
+            criteria,
+            anchor: Some(id),
+            saved_results: self.saved_results.take(),
+            missing: false,
+        };
+        self.restore_view(view, w, cx);
+    }
+
+    fn restore_view(&mut self, view: HistoryView, w: &mut Window, cx: &mut Context<Self>) {
+        self.seek.clear();
         self.preview = None;
-        self.pending_location = Some(id);
-        self.location_missing = false;
-        self.starred = criteria.favorites;
-        self.filter = criteria.filter;
+        self.following_wheel = false;
+        self.last_frame = None;
+        self.focus.focus(w);
+        self.search = Self::search_field(view.criteria.text, w, cx);
+        self.starred = view.criteria.favorites;
+        self.filter = view.criteria.filter;
+        self.saved_results = view.saved_results;
+        self.pending_location = view.anchor;
+        self.location_missing = view.missing;
+        self.message.clear();
         self.selected = 0;
         self.offset = 0.;
         self.target = 0.;
-        if self.search.read(cx).value().as_ref() != criteria.text {
-            self.search = Self::search_field(criteria.text, w, cx);
-        }
+        // Even with the same query, never let Enter copy the previous selection.
+        self.ids.clear();
+        self.cards.clear();
         self.refresh(w, cx);
     }
 
@@ -1058,17 +1085,8 @@ impl Panel {
                 });
             }
             Record(action) => model.update(cx, |m, cx| m.set_recording(action, cx)),
-            ShowHistory => {
-                open(
-                    model,
-                    Launch::History,
-                    self.search.read(cx).value().to_string(),
-                    cx,
-                )?;
-                return Ok(());
-            }
-            Settings => {
-                self.navigation = settings::Navigation::default();
+            ShowHistory | Settings => {
+                // Switching to a management surface ends the direct-paste session.
                 #[cfg(target_os = "linux")]
                 {
                     if let Some(d) = &mut self.desktop {
@@ -1080,6 +1098,22 @@ impl Panel {
                 {
                     self.native_target = None;
                 }
+                if a == ShowHistory {
+                    let view = HistoryView {
+                        criteria: self.criteria.clone(),
+                        anchor: if self.location_missing {
+                            None
+                        } else {
+                            self.pending_location
+                                .or_else(|| self.ids.get(self.selected).copied())
+                        },
+                        saved_results: self.saved_results.clone(),
+                        missing: self.location_missing,
+                    };
+                    open(model, Launch::History, Some(view), cx)?;
+                    return Ok(());
+                }
+                self.navigation = settings::Navigation::default();
                 self.settings = true
             }
             Filter(filter) => {

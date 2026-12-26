@@ -39,6 +39,12 @@ cargo run --locked
 - X11 和 Sway 支持即时停靠。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片、共享文本和关联草稿，收藏不受影响。手动清空、缩短保留期限或撤销全部共享前会显示受影响的数量。按 Esc 可返回设置。确认期间数据库如有变更，知返会取消本次操作，请重新核对。SQLite 可能会保留已释放的文件空间供后续复用。
 
+### 从卡片进入全部历史
+
+在快捷面板选中一张卡片，单击「全部历史」或在列表按 `Ctrl+H`。历史窗口沿用搜索词、日期、标签和收藏条件，按记录 ID 找到同一条，尽量将它放在列表中央。面板没有筛选时，历史窗口也会清除旧筛选。在面板按 `L` 查看某条记录的前后内容后，可切到历史窗口继续浏览，按 `Esc` 返回定位前的搜索结果。
+
+如果历史窗口正在编辑、选择标签、批量整理、核对共享或显示设置，切换时会保留当前操作。通过托盘或 `--history` 打开已存在的历史窗口也保留其状态。进入历史管理会取消快捷面板本次直接粘贴的目标。需要粘贴到原应用时，请从原应用再次唤醒面板。
+
 ### 重复复制
 
 「设置」中的「重复内容」默认选「新增记录」。连续相同的内容仍会跳过。比如依次复制 A、B、A，默认保留三条。选择「移到最前」后，知返会检查最近 100 条记录，最近的 A 会移到 B 前面，只保留两条。
@@ -240,7 +246,7 @@ zhifan --import "$HOME/pasto-export.json"
 | Page Up、Page Down | 按当前窗口能完整显示的卡片数或行数翻页，支持多选模式 |
 | Ctrl+D、Ctrl+Shift+D | 列表中切换今天或昨天的日期筛选 |
 | Ctrl+J | 在当前结果中按序号定位 |
-| Ctrl+H | 从快捷面板打开全部历史，带入当前搜索词 |
+| Ctrl+H | 从快捷面板打开全部历史，保留筛选和选中记录 |
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
 | Ctrl+Tab、Ctrl+Shift+Tab | 在紧凑设置中切换外观、记录、数据、共享四个分页 |
@@ -308,6 +314,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan
 # 检查实际 60 秒撤销期限

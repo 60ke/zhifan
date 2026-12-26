@@ -74,4 +74,5 @@ def check(path):
     print("Conflict recovery, separate undo history and unchanged sharing OK")
 
 
-run(check)
+if __name__ == "__main__":
+    run(check)
