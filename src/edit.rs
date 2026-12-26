@@ -100,8 +100,17 @@ impl History {
         Ok(id)
     }
 
+    fn check_editor_snapshot(&self, old: &Snapshot) -> Result<()> {
+        let mut current = self.begin_edit(old.id)?;
+        current.revision = old.revision.clone();
+        ensure!(*old == current, "记录已变化，请重新打开后确认删除");
+        Ok(())
+    }
+
     pub fn review_deletion(&self, old: &Snapshot) -> Result<Review> {
         let tx = self.0.unchecked_transaction()?;
+        // Bind the review tokens to the content shown by this editor.
+        self.check_editor_snapshot(old)?;
         let review = Review::read(&tx, &HashSet::from([old.id]))?;
         tx.commit()?;
         Ok(review)
@@ -113,9 +122,7 @@ impl History {
 
     pub fn confirm_deletion(&self, old: &Snapshot, review: Review) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
-        let mut current = self.begin_edit(old.id)?;
-        current.revision = old.revision.clone();
-        ensure!(*old == current, "记录已变化，请重新打开后确认删除");
+        self.check_editor_snapshot(old)?;
         review.verify(&tx, &HashSet::from([old.id]))?;
         self.delete_row(old.id)?;
         tx.commit()?;
@@ -140,6 +147,7 @@ mod tests {
         a.commit_edit(&old, "second", "#x x").unwrap();
         assert!(a.commit_edit(&old, "third", "x").is_err());
         assert!(a.commit_edit(&old, "first", "z").is_err());
+        assert!(a.review_deletion(&old).is_err());
         assert!(a.delete_snapshot(&old).is_err());
         let next = b.begin_edit(id).unwrap();
         assert_eq!((&*next.body, &*next.tags), ("second", "y"));

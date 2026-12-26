@@ -145,9 +145,13 @@ cargo run --locked
 
 #### 撤销一次手动删除
 
-在「全部历史」中多选一条或多条记录，按 Delete 后点击「可撤销删除」。记录立即移出数据库，知返只在内存中保留这一批的恢复数据。60 秒内点[撤销删除](design/runtime-undo.png)，或让列表获得焦点后按 Ctrl+Z（macOS 也可用 ⌘Z）。退出应用或销毁历史窗口会提前结束撤销机会。超时后无法恢复。
+在快捷面板或「全部历史」的列表里选中一条记录，按 Delete 打开[单条删除确认](design/runtime-single-delete.png)，也可在编辑器点「删除」。按回车不会执行删除。点击「继续编辑」或按 Esc 可取消确认。未保存的修改或关联草稿需要先处理，才能使用可撤销删除。确认永久删除会一并丢弃修改和关联草稿，无法撤销。
 
-- 每次仅暂存一批，最多 1000 条，正文、标签与 PNG 合计不超过 16 MiB。超过容量时整批保留，请分批操作。含暂存草稿时，先处理草稿才能使用此选项。
+点击「可撤销删除」后，记录立即移出数据库。60 秒内在同一窗口点[撤销删除](design/runtime-single-undo.png)，或让列表获得焦点后按 Ctrl+Z（macOS 也可用 ⌘Z）。单条删除后，按回车不会自动复制相邻内容。撤销后，如果当前筛选仍包含原记录，列表会重新选中它。
+
+「全部历史」还支持多选后按 Delete，点击「可撤销删除」后可[整批撤销](design/runtime-undo.png)。恢复数据仅保留在内存中，退出应用或销毁对应窗口会提前结束撤销机会。超时后无法恢复。
+
+- 每个窗口仅暂存一批，最多 1000 条，正文、标签与 PNG 合计不超过 16 MiB。超过容量时整批保留，请分批操作。含暂存草稿时，先处理草稿才能使用此选项。
 - 撤销保留原编号、时间、排序、标签、收藏及图片。**不会恢复 MCP 共享**。在「已共享」中删除后，撤销的记录可在「所有类型」中找到。原有的保留天数规则仍生效。
 - 如重新导入的内容占用了原标识，恢复会整批取消，现有记录保持原样。内存暂存不写入 JSON 归档。编辑器中的永久删除、设置清理与自动过期都不使用这个暂存区。
 
@@ -301,6 +305,8 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
 | Ctrl+Tab、Ctrl+Shift+Tab | 在紧凑设置中切换外观、记录、数据、共享四个分页 |
+| Delete | 在列表中打开删除确认，须另行点击确认按钮 |
+| Ctrl+Z（macOS 也可用 ⌘Z） | 在当前列表中撤销 60 秒内的可撤销删除 |
 | Space | 预览全文或图片，再按返回 |
 | Alt+←、Alt+→ | 在当前筛选结果中预览上一条、下一条 |
 | F3、Shift+F3 | 文本预览中选中下一处、上一处命中 |
@@ -377,6 +383,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py targ
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/favorites.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/single_undo.py target/debug/zhifan
 # 检查实际 60 秒撤销期限
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan

@@ -802,6 +802,14 @@ impl Panel {
         self.target = 0.;
     }
 
+    fn finish_editor_delete(&mut self) {
+        self.editing = None;
+        // Don't let a second keypress copy a neighbour after the row disappears.
+        self.location_missing = true;
+        self.saved_id = None;
+        self.pending_location = None;
+    }
+
     fn follow_save(&mut self, id: i64) {
         if self.criteria != Search::default() {
             // Only the fresh filtered query can tell if the write still matches.
@@ -1157,6 +1165,7 @@ impl Panel {
                 return Ok(());
             }
             Remove => {
+                self.disarm_paste();
                 let Some(editor) = &mut self.editing else {
                     return Ok(());
                 };
@@ -1165,7 +1174,7 @@ impl Panel {
                     return Ok(());
                 };
                 db.confirm_deletion(&editor.original, review)?;
-                self.editing = None;
+                self.finish_editor_delete();
                 self.message = "已删除".into();
             }
             Save(new) => {
@@ -2010,6 +2019,15 @@ impl Render for Panel {
                     return;
                 }
                 if let Some(&id) = p.ids.get(p.selected) {
+                    if key == "delete" && !e.is_held && *mods == Modifiers::default() {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        p.trigger(Edit(id, false), w, cx);
+                        if p.editing.is_some() {
+                            p.trigger(Remove, w, cx);
+                        }
+                        return;
+                    }
                     let action = match key {
                         "left" | "up" => Jump(p.selected.saturating_sub(1)),
                         "right" | "down" => Jump(p.selected + 1),
@@ -2373,6 +2391,15 @@ impl Render for Panel {
                 .child(self.settings_view(btn, palette, msg, w, cx));
         }
         if let Some(editor) = &self.editing {
+            let undo_blocker = |review: &zhifan::deletion::Review| {
+                if editor.dirty(cx) {
+                    Some("请先保存或放弃修改，再使用可撤销删除")
+                } else if self.undo.is_some() {
+                    Some("上一批仍可撤销，暂不能再次暂存")
+                } else {
+                    review.undo_blocker()
+                }
+            };
             let actions = match &editor.prompt {
                 Some(Prompt::Protect) => line()
                     .child(btn("取消", Back))
@@ -2381,10 +2408,17 @@ impl Render for Panel {
                     .child(btn("继续编辑", Back))
                     .child(btn("保存", Save(false)).text_color(rgb(accent)))
                     .child(btn("放弃修改", Discard).text_color(rgb(danger_color(theme)))),
-                Some(Prompt::Delete(_)) => line()
+                Some(Prompt::Delete(review)) => line()
                     .child(btn("继续编辑", Back))
-                    .child(btn("确认永久删除", Remove).text_color(rgb(danger_color(theme))))
-                    .child("同时丢弃草稿"),
+                    .when(undo_blocker(review).is_none(), |s| {
+                        s.child(
+                            btn("可撤销删除", Manage(Bulk::Reversible))
+                                .text_color(rgb(accent))
+                                .bg(rgb(card)),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(btn("确认永久删除", Remove).text_color(rgb(danger_color(theme)))),
                 None => line()
                     .child(btn("取消", Back))
                     .child(btn("保存", Save(false)).text_color(rgb(accent)))
@@ -2420,7 +2454,12 @@ impl Render for Panel {
                                 .child(if !self.message.is_empty() {
                                     self.message.clone()
                                 } else if let Some(Prompt::Delete(review)) = &editor.prompt {
-                                    review.summary()
+                                    format!(
+                                        "{} · {} · 永久删除同时丢弃草稿",
+                                        review.summary(),
+                                        undo_blocker(review)
+                                            .unwrap_or("内存暂存 60 秒，恢复不共享")
+                                    )
                                 } else if editor.prompt == Some(Prompt::Discard) {
                                     "有未保存的修改，按 Esc 继续编辑".into()
                                 } else if editor.prompt == Some(Prompt::Protect) {
@@ -2644,11 +2683,31 @@ impl Render for Panel {
             ))
             .child(control("设置", Settings))
             .child(control(if self.tray_ready { "收起" } else { "×" }, Close));
+        let undo_button = || {
+            self.undo.as_ref().map(|(undo, _)| {
+                let seconds = undo.remaining().as_secs_f32().ceil() as u64;
+                control(&format!("撤销删除 · {seconds}s"), Manage(Bulk::Restore))
+                    .text_color(rgb(accent))
+                    .bg(rgb(card))
+            })
+        };
+        let dock_undo = !self.history && self.undo.is_some();
         let status = || {
             if let Some(id) = self.saved_outside_filter() {
                 control("查看已保存 · L", Locate(id))
                     .text_color(rgb(accent))
                     .bg(rgb(card))
+            } else if dock_undo {
+                line()
+                    .when(compact, |s| s.flex_1().min_w_0())
+                    .children(undo_button())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(180.))
+                            .truncate()
+                            .child(msg.clone()),
+                    )
             } else if compact {
                 div().flex_1().min_w_0().truncate().child(msg.clone())
             } else {
@@ -2691,12 +2750,15 @@ impl Render for Panel {
                         self.seek.number.is_none()
                             && msg.is_empty()
                             && self.saved_outside_filter().is_none()
+                            && !dock_undo
                             && track_width >= 64.,
                         |s| s.child(self.track(track_width, accent, muted, cx)),
                     )
                     .child(status())
                     .when(
-                        self.seek.number.is_none() && self.saved_outside_filter().is_none(),
+                        self.seek.number.is_none()
+                            && self.saved_outside_filter().is_none()
+                            && !dock_undo,
                         |s| s.child(counter().text_size(px(12.))),
                     ),
             )
@@ -2732,14 +2794,6 @@ impl Render for Panel {
                     ),
             );
         } else if self.history {
-            let undo_button = || {
-                self.undo.as_ref().map(|(undo, _)| {
-                    let seconds = undo.remaining().as_secs_f32().ceil() as u64;
-                    btn(&format!("撤销删除 · {seconds}s"), Manage(Bulk::Restore))
-                        .text_color(rgb(accent))
-                        .bg(rgb(card))
-                })
-            };
             if extra_undo_row {
                 root = root.children(undo_button());
             }

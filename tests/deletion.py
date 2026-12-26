@@ -31,12 +31,12 @@ def check(path):
 
         assert drafts() == [(3, "x")], drafts()
         focus(history)
-        click(history, 126, 22)
+        click(history, 1138, 22)
         assert drafts() == [(3, "x")]
         assert db.execute("SELECT body FROM clips WHERE id=3").fetchone() == ("three",)
         # Reopen the confirmation, explicitly approving deletion of the new draft.
         click(history, 225, 22)
-        click(history, 126, 22)
+        click(history, 1138, 22)
         assert drafts() == []
         assert db.execute("SELECT id FROM clips ORDER BY id").fetchall() == [(1,), (2,)]
     print("Concurrent dock draft survives stale confirmation, fresh review deletes it OK")

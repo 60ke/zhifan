@@ -95,6 +95,13 @@ impl Undo {
         self.rows.len()
     }
 
+    pub fn single_id(&self) -> Option<i64> {
+        match self.rows.as_slice() {
+            [row] => Some(row.id),
+            _ => None,
+        }
+    }
+
     pub fn remaining(&self) -> Duration {
         TTL.saturating_sub(self.start.elapsed().max(self.wall.elapsed().unwrap_or(TTL)))
     }

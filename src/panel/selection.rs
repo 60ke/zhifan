@@ -119,6 +119,7 @@ impl Panel {
         let Some((mut undo, _timer)) = self.undo.take() else {
             return;
         };
+        let restored_id = undo.single_id();
         self.selection.mode = Mode::Saving;
         let model = self.model.clone();
         cx.spawn(async move |weak, cx| {
@@ -128,7 +129,12 @@ impl Panel {
             let _ = weak.update(cx, |p, cx| {
                 p.selection = Selection::default();
                 match result {
-                    Ok(n) => p.message = format!("已恢复 {n} 条 · 未共享"),
+                    Ok(n) => {
+                        if let Some(id) = restored_id {
+                            p.reset_position(Some(id));
+                        }
+                        p.message = format!("已恢复 {n} 条 · 未共享");
+                    }
                     Err(_) if undo.remaining().is_zero() => p.message = "撤销已超时".into(),
                     Err(_) => {
                         p.message = "恢复失败，未覆盖现有记录".into();
@@ -144,8 +150,25 @@ impl Panel {
 
     pub(super) fn manage(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         use Action::*;
-        if !self.history || self.selection.mode == Mode::Saving {
+        let editor_delete = action == Reversible && self.editing.is_some();
+        if self.selection.mode == Mode::Saving
+            || (!self.history && action != Restore && !editor_delete)
+        {
             return;
+        }
+        if editor_delete {
+            let Some(editor) = self.editing.as_mut() else {
+                return;
+            };
+            if self.undo.is_some() || editor.dirty(cx) {
+                return;
+            }
+            let Some(super::Prompt::Delete(plan)) = editor.prompt.take() else {
+                return;
+            };
+            self.selection.ids = HashSet::from([editor.original.id()]);
+            self.selection.review = Some(plan);
+            self.selection.mode = Mode::Confirm;
         }
         self.cancel_submit();
         self.focus.focus(w);
@@ -317,6 +340,9 @@ impl Panel {
                     let _ = weak.update(cx, |p, cx| {
                         match result {
                             Ok((n, undo)) => {
+                                if editor_delete {
+                                    p.finish_editor_delete();
+                                }
                                 if let Some(undo) = undo {
                                     p.offer_undo(undo, cx);
                                 }
@@ -328,11 +354,15 @@ impl Panel {
                                 };
                             }
                             Err(err) => {
-                                p.selection.mode = if mode == Mode::Tags {
-                                    Mode::Tags
+                                if editor_delete {
+                                    p.selection = Selection::default();
                                 } else {
-                                    Mode::Picking
-                                };
+                                    p.selection.mode = if mode == Mode::Tags {
+                                        Mode::Tags
+                                    } else {
+                                        Mode::Picking
+                                    };
+                                }
                                 p.message = err.to_string();
                             }
                         }
