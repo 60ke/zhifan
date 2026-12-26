@@ -211,7 +211,7 @@ cargo run --locked
 
 在「全部历史」输入关键词，按 Esc 回到列表后，可以立即按 Shift 配合方向键、翻页键或 Home、End 多选。搜索完成时，知返会按顺序执行移动和勾选。多选后按 Ctrl+C（macOS 也可用 ⌘C）打开合并预览，等预览就绪后按回车才会复制。查询期间按 Esc 可取消等待中的合并预览，再按一次取消多选。
 
-输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以连续按方向键逐条移动、按 Page Up 或 Page Down 翻页，或用 Home 和 End 跳到首尾。知返会按顺序执行这些操作，再根据最后按下的键预览（空格）、定位（L）、编辑正文（E）、编辑标签（T）或复制（回车）。按 L 定位到完整历史或按 Esc 返回搜索结果后，也可以立即按方向键、空格或回车。操作从原记录开始，若原记录已删除或不再匹配，等待中的操作会取消。替换查询或切换窗口会取消等待中的复制。
+输入关键词后，按 ↑、↓ 或 Page Up、Page Down 可直接进入列表并移动选择。新查询默认选中第一条，按一次 ↓ 再按回车即可复制第二条。左右键仍移动搜索框的光标，按 Esc 可只把焦点移回列表。即使查询仍在进行，也可以连续按方向键逐条移动、按 Page Up 或 Page Down 翻页，或用 Home 和 End 跳到首尾。知返会按顺序执行这些操作，再根据最后按下的键预览（空格）、定位（L）、编辑正文（E）、编辑标签（T）或复制（回车）。按 L 定位到完整历史或按 Esc 返回搜索结果后，也可以立即按方向键、空格或回车。操作从原记录开始，若原记录已删除或不再匹配，等待中的操作会取消。替换查询或切换窗口会取消等待中的复制。
 
 在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
 
@@ -375,6 +375,7 @@ Debian 开发包版本采用 `0.1.0~dev.<构建时间>+git<提交前12位>`。�
 | --- | --- |
 | Ctrl+Alt+V | X11 默认唤醒或收起，可在设置改为 Ctrl+Alt+B 或 Ctrl+Alt+Z |
 | / 或 Ctrl+F | 列表中聚焦搜索框 |
+| ↑、↓、Page Up、Page Down | 从搜索框进入列表并移动选择或翻页 |
 | 方向键、Home、End | 移动选择、最新、最早 |
 | Page Up、Page Down | 按当前窗口能完整显示的卡片数或行数翻页，支持多选模式 |
 | Ctrl+D、Ctrl+Shift+D | 列表中切换今天或昨天的日期筛选 |
@@ -543,6 +544,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_conflict.py
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_arrows.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_range.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan

@@ -10,7 +10,7 @@ use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
     Sizable,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
 };
 use selection::{Action as Bulk, Mode, Selection};
 pub(crate) use settings::bind_settings_keys;
@@ -399,6 +399,40 @@ impl Panel {
         })
         .detach();
         search
+    }
+
+    // Single-line inputs consume vertical movement even though they have
+    // no other line. Leave composition and horizontal caret movement alone.
+    fn search_move(&mut self, movement: ListMove, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.read(cx).focus_handle(cx).is_focused(w)
+            || self
+                .search
+                .update(cx, |s, cx| s.marked_text_range(w, cx).is_some())
+        {
+            return;
+        }
+        cx.stop_propagation();
+        w.prevent_default();
+        self.focus.focus(w);
+        self.cancel_submit();
+        if !self.ids.is_empty() {
+            self.trigger(
+                Jump(movement.apply(self.selected, self.ids.len() - 1)),
+                w,
+                cx,
+            );
+        } else if let Some(task) = &mut self.searching
+            && task.accept_list_keys
+            && !self.location_missing
+            && (task.from_selection || self.pending_location.is_none())
+        {
+            task.moves.push(PendingStep::Move(movement));
+        }
+        cx.notify();
+    }
+
+    fn page_size(&self) -> usize {
+        ((self.span / self.step) as usize).max(1)
     }
 
     fn search_changed(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -2545,7 +2579,7 @@ impl Render for Panel {
                     cx.notify();
                     return;
                 }
-                let movement = ListMove::from_key(key, ((p.span / p.step) as usize).max(1));
+                let movement = ListMove::from_key(key, p.page_size());
                 let pending_view = PendingView::from_key(key);
                 let copy = ListCopy::from_key(key, mods);
                 let extend =
@@ -3806,6 +3840,18 @@ impl Render for Panel {
                 .child(content)
         });
         let search = line()
+            .capture_action(
+                cx.listener(|p, _: &MoveDown, w, cx| p.search_move(ListMove::Forward(1), w, cx)),
+            )
+            .capture_action(
+                cx.listener(|p, _: &MoveUp, w, cx| p.search_move(ListMove::Backward(1), w, cx)),
+            )
+            .capture_action(cx.listener(|p, _: &MovePageDown, w, cx| {
+                p.search_move(ListMove::Forward(p.page_size()), w, cx)
+            }))
+            .capture_action(cx.listener(|p, _: &MovePageUp, w, cx| {
+                p.search_move(ListMove::Backward(p.page_size()), w, cx)
+            }))
             .flex_1()
             .when(!compact, |s| s.max_w(px(410.)))
             .bg(rgba(if theme == 0 { 0xffffffbe } else { 0xffffff16 }))
