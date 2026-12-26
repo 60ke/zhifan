@@ -194,6 +194,12 @@ Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向�
 
 列表获得焦点时，按 `Ctrl+C`（macOS 也可用 `⌘C`）复制当前记录。文字取完整原文，图片取原始 PNG。即使本次唤醒已启用直接粘贴，面板也会保持打开，目标应用不会收到粘贴操作。之后仍可以选择另一条按 `Enter`，或者按 `Esc` 退出。搜索框和编辑器中的复制仍作用于输入框选区，批量选择时沿用合并预览。
 
+### 连续预览
+
+在快捷面板或历史窗口按空格打开[预览](design/runtime-preview-navigation.png)。使用「上一条」「下一条」或 Alt+← / Alt+→ 在当前结果内切换文本和图片，到达首尾会停下。切换记录不会改写剪贴板。每次打开图片都从适应窗口开始。
+
+按 Esc 或空格返回列表，选中刚才查看的记录。预览期间收到新内容，序号随列表更新，正在看的记录保持不变。如果另一窗口删除了这条记录或更改内容使其不再匹配，刷新时会退出预览。请先按方向键或点击记录重新选择，避免按回车误复制相邻内容。
+
 ### 文本预览
 
 在快捷面板或历史窗口中选中搜索结果，按 Space 打开[文本预览](design/runtime-reader.png)。知返会滚动到正文第一处命中并选中原文。按 F3 到下一处，Shift+F3 到上一处，首尾循环。只有标签命中时，从正文开头显示，不显示命中计数。
@@ -295,6 +301,7 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
 | Ctrl+Tab、Ctrl+Shift+Tab | 在紧凑设置中切换外观、记录、数据、共享四个分页 |
 | Space | 预览全文或图片，再按返回 |
+| Alt+←、Alt+→ | 在当前筛选结果中预览上一条、下一条 |
 | F3、Shift+F3 | 文本预览中选中下一处、上一处命中 |
 | Ctrl+C（macOS 也可用 ⌘C） | 列表或图片预览中只复制并保持窗口打开 |
 | Ctrl+Shift+C（macOS 也可用 ⌘Shift+C） | 文本预览中复制全文，保留选区 |
@@ -354,6 +361,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repair.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan x11

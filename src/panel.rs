@@ -472,7 +472,7 @@ impl Panel {
     fn defer_refresh(&mut self) {
         self.searching = None;
         if !self.refresh_on_show {
-            if (self.selected > 0 || self.saved_results.is_some())
+            if (self.selected > 0 || self.saved_results.is_some() || self.preview.is_some())
                 && self.pending_location.is_none()
                 && !self.location_missing
             {
@@ -887,11 +887,6 @@ impl Panel {
                 match result {
                     Ok((ids, matcher)) => {
                         p.matcher = matcher;
-                        if let Some((id, _, _)) = &p.preview
-                            && !ids.contains(id)
-                        {
-                            p.preview = None;
-                        }
                         if let Some(id) = p.pending_location.take() {
                             if let Some(index) = ids.iter().position(|&v| v == id) {
                                 p.selected = index;
@@ -902,15 +897,24 @@ impl Panel {
                                 p.last_frame = None;
                             } else {
                                 p.location_missing = true;
+                                p.preview = None;
                                 p.message = "原记录已删除或不再匹配".into();
                             }
-                        } else if p.selected > 0 || p.saved_results.is_some() {
+                        } else if p.selected > 0 || p.saved_results.is_some() || p.preview.is_some()
+                        {
                             let old = p.selected;
                             let located = p
                                 .ids
                                 .get(old)
                                 .and_then(|id| ids.iter().position(|i| i == id));
-                            if p.saved_results.is_some() && located.is_none() && !p.ids.is_empty() {
+                            if located.is_none() && p.preview.is_some() {
+                                p.preview = None;
+                                p.location_missing = true;
+                                p.message = "预览记录已删除或不再匹配，请重新选择".into();
+                            } else if p.saved_results.is_some()
+                                && located.is_none()
+                                && !p.ids.is_empty()
+                            {
                                 p.location_missing = true;
                                 p.message = "原记录已删除".into();
                             }
@@ -927,6 +931,9 @@ impl Panel {
                         p.selection.reset();
                         p.ids.clear();
                         p.selected = 0;
+                        if p.preview.take().is_some() {
+                            p.location_missing = true;
+                        }
                         p.message = format!("读取历史失败 · {e}");
                     }
                 }
@@ -955,7 +962,7 @@ impl Panel {
         .detach();
         cx.notify();
     }
-    fn act(&mut self, a: Command, w: &Window, cx: &mut Context<Self>) -> bool {
+    fn act(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) -> bool {
         self.message.clear();
         let result = self.execute(a, w, cx);
         cx.notify();
@@ -967,7 +974,31 @@ impl Panel {
             }
         }
     }
-    fn execute(&mut self, a: Command, w: &Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    fn jump(&mut self, index: usize) {
+        if self.following_wheel {
+            self.target = self.offset;
+            self.following_wheel = false;
+            self.last_frame = None;
+        }
+        self.location_missing = false;
+        self.selected = index.min(self.ids.len().saturating_sub(1));
+        let left = self.selected as f64 * self.step;
+        self.target = self
+            .target
+            .clamp((left + self.step - self.span).max(0.).min(left), left)
+            .min(self.extent);
+        if (self.target - self.offset).abs() > self.span * 2. {
+            self.offset = self.target;
+            self.last_frame = None;
+        }
+    }
+
+    fn execute(
+        &mut self,
+        a: Command,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         use Command::*;
         let model = self.model.clone();
         let db = &model.read(cx).db;
@@ -1200,12 +1231,24 @@ impl Panel {
                 return Ok(());
             }
             Preview(id) => {
+                // A mouse click can open a different row from the keyboard selection.
+                let index = if self.ids.get(self.selected) == Some(&id) {
+                    self.selected
+                } else {
+                    self.ids
+                        .iter()
+                        .position(|&v| v == id)
+                        .ok_or_else(|| anyhow::anyhow!("记录已不在当前列表"))?
+                };
+                let reader = reader::Reader::new(db.body(id)?, &self.matcher);
+                let image = db.is_image(id)?;
+                self.jump(index);
+                self.offset = self.target;
+                self.last_frame = None;
+                self.images.close_preview(w);
                 self.images.viewer = viewer::Viewer::default();
-                self.preview = Some((
-                    id,
-                    reader::Reader::new(db.body(id)?, &self.matcher),
-                    db.is_image(id)?,
-                ));
+                self.preview = Some((id, reader, image));
+                self.message.clear();
                 return Ok(());
             }
             Back => {
@@ -1233,22 +1276,7 @@ impl Panel {
                 return Ok(());
             }
             Jump(index) => {
-                if self.following_wheel {
-                    self.target = self.offset;
-                    self.following_wheel = false;
-                    self.last_frame = None;
-                }
-                self.location_missing = false;
-                self.selected = index.min(self.ids.len().saturating_sub(1));
-                let left = self.selected as f64 * self.step;
-                self.target = self
-                    .target
-                    .clamp((left + self.step - self.span).max(0.).min(left), left)
-                    .min(self.extent);
-                if (self.target - self.offset).abs() > self.span * 2. {
-                    self.offset = self.target;
-                    self.last_frame = None;
-                }
+                self.jump(index);
                 return Ok(());
             }
             Locate(_) | ReturnResults | Pick(_) | Manage(_) | Edit(..) | Recover | Close | Quit
@@ -1736,6 +1764,22 @@ impl Render for Panel {
                     return;
                 }
                 if let Some((id, _, image)) = &p.preview {
+                    if mods.alt
+                        && !mods.control
+                        && !mods.platform
+                        && !mods.shift
+                        && matches!(key, "left" | "right")
+                    {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        let delta = if key == "left" { -1 } else { 1 };
+                        if let Some(index) = p.selected.checked_add_signed(delta)
+                            && let Some(&next) = p.ids.get(index)
+                        {
+                            p.trigger(Preview(next), w, cx);
+                        }
+                        return;
+                    }
                     if !*image && let Some(action) = reader::Reader::key(key, mods) {
                         w.prevent_default();
                         cx.stop_propagation();
@@ -2171,9 +2215,37 @@ impl Render for Panel {
         }
         let filtered = self.criteria != Search::default();
         if let Some((id, body, image)) = &mut self.preview {
-            let mut bar = line()
-                .flex_wrap()
-                .child(btn("‹ 返回", Back))
+            let mut bar = line().flex_wrap().child(btn("‹ 返回", Back));
+            if self.ids.len() > 1 {
+                let adjacent = |label: &str, delta| match self
+                    .selected
+                    .checked_add_signed(delta)
+                    .and_then(|i| self.ids.get(i))
+                {
+                    Some(&next) => btn(label, Preview(next)),
+                    None => div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(13.))
+                        .opacity(0.45)
+                        .child(label.to_owned()),
+                };
+                bar = bar.child(
+                    line()
+                        .flex_none()
+                        .child(adjacent("上一条", -1))
+                        .child(
+                            div()
+                                .w(px(16. * (self.ids.len().ilog10() + 1) as f32 + 7.))
+                                .text_center()
+                                .text_size(px(12.))
+                                .text_color(rgb(muted))
+                                .child(format!("{}/{}", self.selected + 1, self.ids.len())),
+                        )
+                        .child(adjacent("下一条", 1)),
+                );
+            }
+            bar = bar
                 .child(btn("编辑", Edit(*id, false)))
                 .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
