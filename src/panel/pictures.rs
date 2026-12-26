@@ -1,6 +1,6 @@
 // Keep decoded pixels for the visible range only. Each panel runs at most one
 // decode at a time even if the user scrolls past hundreds of large images.
-use super::{Panel, viewer::Viewer};
+use super::{ClipboardPng, Panel, viewer::Viewer};
 use anyhow::{Result, ensure};
 use gpui::{App, AppContext, Context, RenderImage, Window};
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader};
@@ -11,6 +11,7 @@ pub(super) struct Pictures {
     thumbnails: HashMap<i64, Option<Arc<RenderImage>>>,
     full: Option<(i64, Option<Arc<Photo>>)>,
     pub viewer: Viewer,
+    pub pending_copy: Option<(super::Command, std::time::Instant)>,
     busy: bool,
     generation: u64,
     pub checking: Option<gpui::Task<()>>,
@@ -18,13 +19,14 @@ pub(super) struct Pictures {
 }
 
 pub(super) struct Photo {
+    pub original: Arc<ClipboardPng>,
     pub width: u32,
     pub height: u32,
     pub tiles: Vec<(u32, u32, Arc<RenderImage>)>,
 }
 
 impl Photo {
-    fn new(mut pixels: image::RgbaImage) -> Self {
+    fn new(mut pixels: image::RgbaImage, bytes: Vec<u8>) -> Self {
         // Split at native resolution to stay below GPU texture limits on
         // long screenshots. Small images and thumbnails need no extra copy.
         const SIDE: u32 = 2048;
@@ -49,6 +51,7 @@ impl Photo {
             }
         }
         Self {
+            original: Arc::new(ClipboardPng::Stored(bytes)),
             width,
             height,
             tiles,
@@ -90,6 +93,7 @@ impl Pictures {
     }
 
     pub fn close_preview(&mut self, window: &mut Window) {
+        self.pending_copy = None;
         if let Some((_, Some(photo))) = self.full.take() {
             for (_, _, tile) in &photo.tiles {
                 let _ = window.drop_image(tile.clone());
@@ -97,7 +101,14 @@ impl Pictures {
         }
     }
 
-    pub fn request(&mut self, id: i64, full: bool, path: &Path, cx: &Context<Panel>) {
+    pub fn request(
+        &mut self,
+        id: i64,
+        full: bool,
+        path: &Path,
+        w: &mut Window,
+        cx: &Context<Panel>,
+    ) {
         let cached = if full {
             self.full(id).is_some()
         } else {
@@ -109,16 +120,16 @@ impl Pictures {
         self.busy = true;
         let generation = self.generation;
         let path = path.to_owned();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(w, async move |weak, cx| {
             let image = cx
                 .background_spawn(async move {
                     let history = zhifan::History::reader(&path)?;
                     let bytes = history.png(id)?;
                     drop(history);
-                    decode(&bytes, full).map(Photo::new)
+                    decode(&bytes, full).map(|pixels| Photo::new(pixels, bytes))
                 })
                 .await;
-            let _ = weak.update(cx, |p, cx| {
+            let _ = weak.update_in(cx, |p, w, cx| {
                 p.images.busy = false;
                 if p.images.generation != generation {
                     cx.notify();
@@ -130,6 +141,17 @@ impl Pictures {
                 if full {
                     if p.preview.as_ref().is_some_and(|v| v.0 == id) {
                         p.images.full = Some((id, image.ok().map(Arc::new)));
+                        if let Some((action, pressed)) = p.images.pending_copy.take()
+                            && w.is_window_active()
+                            && p.focus.is_focused(w)
+                            && p.active_clip() == Some(id)
+                        {
+                            if pressed.elapsed() < std::time::Duration::from_millis(500) {
+                                p.trigger(action, w, cx);
+                            } else {
+                                p.message = "等待超时，请重新复制".into();
+                            }
+                        }
                     }
                 } else if p.cards.contains_key(&id) {
                     p.images
@@ -172,6 +194,7 @@ pub(super) struct Candidate {
 
 impl Pictures {
     pub fn invalidate(&mut self, id: i64, w: &mut Window) {
+        self.pending_copy = None;
         self.generation = self.generation.wrapping_add(1);
         if let Some(Some(image)) = self.thumbnails.remove(&id) {
             let _ = w.drop_image(image);
@@ -298,7 +321,7 @@ mod tests {
         let pixels = image::RgbaImage::from_fn(3, 4097, |x, y| {
             image::Rgba([x as u8, y as u8, (y >> 8) as u8, 255])
         });
-        let photo = Photo::new(pixels.clone());
+        let photo = Photo::new(pixels.clone(), Vec::new());
         assert_eq!(photo.tiles.len(), 3);
         let mut bytes = Vec::new();
         for (i, (x, y, tile)) in photo.tiles.iter().enumerate() {

@@ -288,6 +288,7 @@ impl Panel {
     }
 
     fn cancel_submit(&mut self) {
+        self.images.pending_copy = None;
         if let Some(task) = &mut self.searching {
             task.submit = None;
             task.moves.clear();
@@ -1205,24 +1206,36 @@ impl Panel {
         let db = &model.read(cx).db;
         match a {
             Copy(id) | CopyOnly(id) => {
-                let content = if db.is_image(id)? {
-                    let bytes = db.png(id)?;
-                    zhifan::validate_png_bounds(&bytes)?;
-                    let image = Arc::new(ClipboardPng::Stored(bytes));
-                    model.update(cx, |m, cx| m.output.write(image.bytes(), cx))?;
-                    Content::Png(image)
-                } else {
-                    // Another window can edit the row while the user reads.
-                    // Copy exactly what preview displays, just like a selection.
-                    let body = match &self.preview {
-                        Some((shown, reader, false)) if *shown == id => {
-                            reader.full_text().to_owned()
-                        }
-                        _ => db.body(id)?,
-                    };
-                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
-                    Content::Text(body)
+                // A preview owns the displayed version even when the stored
+                // bytes or the record type changes in another window.
+                let content = match &self.preview {
+                    Some((shown, reader, false)) if *shown == id => {
+                        Content::Text(reader.full_text().to_owned())
+                    }
+                    Some((shown, _, true)) if *shown == id => {
+                        let photo = self
+                            .images
+                            .full(id)
+                            .ok_or_else(|| anyhow::anyhow!("图片加载中，请稍后再复制"))?
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("图片无法读取，未复制"))?;
+                        Content::Png(photo.original.clone())
+                    }
+                    _ if db.is_image(id)? => {
+                        let bytes = db.png(id)?;
+                        zhifan::validate_png_bounds(&bytes)?;
+                        Content::Png(Arc::new(ClipboardPng::Stored(bytes)))
+                    }
+                    _ => Content::Text(db.body(id)?),
                 };
+                match &content {
+                    Content::Png(image) => {
+                        model.update(cx, |m, cx| m.output.write(image.bytes(), cx))?
+                    }
+                    Content::Text(body) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
+                    }
+                }
                 model.update(cx, |m, _| m.last = Some(content));
                 self.message = "已复制".into();
                 return Ok(());
@@ -1700,6 +1713,14 @@ impl Panel {
             }
         } else {
             self.focus.focus(w);
+            if let Copy(id) | CopyOnly(id) = a
+                && matches!(self.preview, Some((shown, _, true)) if shown == id)
+                && self.images.full(id).is_none()
+            {
+                self.images.pending_copy = Some((a, std::time::Instant::now()));
+                cx.notify();
+                return;
+            }
             if !self.act(a, w, cx) {
                 return;
             }
@@ -2549,7 +2570,7 @@ impl Render for Panel {
                 .rounded_lg()
                 .p_2();
             return root.child(bar).child(if *image {
-                self.images.request(*id, true, &m.db_path, cx);
+                self.images.request(*id, true, &m.db_path, w, cx);
                 match self.images.full(*id) {
                     Some(Some(image)) => {
                         content.child(self.images.viewer.render(image.clone(), cx))
@@ -2757,7 +2778,7 @@ impl Render for Panel {
                 entry.insert(card);
             }
             if self.cards.get(&id).is_some_and(|r| r.image) {
-                self.images.request(id, false, &m.db_path, cx);
+                self.images.request(id, false, &m.db_path, w, cx);
             }
         }
         let position = if self.location_missing {

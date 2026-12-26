@@ -221,11 +221,13 @@ Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向�
 
 采集、手动保存和导入 PNG 时，知返会在写入前逐行解码、检查校验码并读取到文件结束块。自动采集会跳过截断、损坏、超限或带动画的 PNG，后续正常内容仍可记录。Linux 的 X11 和 Wayland 自动采集在后台线程执行检查，手动保存时大图校验可能需要一些时间。
 
-图片以原始字节保存。从历史复制时只检查文件头和尺寸，不重新解码整张图片。该检查不会修复旧版已存入的损坏记录，导出时仍会完整校验。
+图片以原始字节保存。从列表直接复制时只检查文件头和尺寸，不重新解码整张图片。该检查不会修复旧版已存入的损坏记录，导出时仍会完整校验。
 
 在快捷面板或历史窗口中选中图片，按 Space 打开[原图预览](design/runtime-viewer.png)。阅读长截图时按 W 从顶部开始，滚轮上下浏览，按住 Shift 滚动可横移，也可以拖动图片。按住 Ctrl 或 ⌘ 滚动可围绕指针缩放。双击可在原始像素和适应窗口之间切换。
 
 预览沿用 8 MiB、1200 万像素的 PNG 上限。大图在后台解码后按最长边 2048 像素分块，绘制时只提交与窗口相交的块。放大上限为 8 倍。按 Ctrl+C 或点「复制」可复制完整 PNG 并继续预览。按 Enter 沿用复制与粘贴设置，缩放和拖动不会裁切或重采样剪贴板内容。
+
+预览窗口会保留当前显示图片的原始 PNG，最多额外占用 8 MiB。即使数据库里的图片被替换，复制的仍是眼前的版本。关闭后重开可加载新图。图片仍在加载时，复制最多等待 500 毫秒。切换预览、窗口失焦、解码失败或超时都会取消等待中的操作，剪贴板保持原样。超时后请等图片显示再复制。
 
 ### Windows 与 macOS 开发版
 
@@ -375,6 +377,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repair.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_navigation.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_copy.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan x11
