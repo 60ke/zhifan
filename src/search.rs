@@ -143,12 +143,19 @@ impl Search {
             );
             params.push(serde_json::to_string(rows.as_ref())?);
         }
-        sql.push_str(match self.filter {
-            Filter::All | Filter::Tagged | Filter::Untagged => "",
-            Filter::Text => " AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
-            Filter::Images => " AND EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
-            Filter::Shared => " AND (shared=1 OR share_until>unixepoch())",
-        });
+        match self.filter {
+            Filter::All | Filter::Tagged | Filter::Untagged => (),
+            Filter::Text => {
+                sql.push_str(" AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)")
+            }
+            Filter::Images => {
+                sql.push_str(" AND EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)")
+            }
+            Filter::Shared => {
+                sql.push_str(" AND ");
+                sql.push_str(crate::sharing::ACTIVE_GRANT);
+            }
+        }
         matcher.clone().append_condition(conn, &mut sql)?;
         sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC");
         let mut stmt = conn.prepare(&sql)?;
@@ -472,6 +479,34 @@ impl History {
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Instant};
+
+    #[test]
+    fn sparse_grants_do_not_scan_private_history() -> Result<()> {
+        let h = History::open(Connection::open_in_memory()?)?;
+        h.set("mcp", "on")?;
+        h.0.execute_batch(
+            "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<5000)
+             INSERT INTO clips(id,body,created) SELECT i,'item',unixepoch()-5000+i FROM seq;
+             UPDATE clips SET shared=1 WHERE id=1;
+             UPDATE clips SET share_until=unixepoch()+3600 WHERE id=2;
+             UPDATE clips SET share_until=unixepoch()-1 WHERE id=3;",
+        )?;
+        // Bound SQLite work instead of wall time. A full scan of 5,000
+        // rows exceeds this budget even with short, unfiltered text.
+        h.0.progress_handler(10000, Some(|| true));
+        let search = Search {
+            filter: Filter::Shared,
+            ..Default::default()
+        };
+        assert_eq!(search.ids(&h.0)?, [2, 1]);
+        let (first, cursor) = h.shared_rows(search.compile()?, 1, None, true)?;
+        assert_eq!(first[0].id, 2);
+        assert!(cursor.is_some());
+        let (rest, end) = h.shared_rows(search.compile()?, 1, cursor, true)?;
+        assert_eq!(rest[0].id, 1);
+        assert!(end.is_none());
+        Ok(())
+    }
 
     #[test]
     fn restored_scope_excludes_new_rows_and_reused_ids() -> Result<()> {

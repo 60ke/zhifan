@@ -182,8 +182,9 @@ impl History {
         INSERT INTO archive_ids SELECT id,lower(hex(randomblob(16))) FROM clips
           WHERE NOT EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=clips.id);",
         )?;
-        sharing::migrate(&db)?;
+        // The shared-history index needs the capture ordering column.
         capture::migrate(&db)?;
+        sharing::migrate(&db)?;
         recovery::migrate(&db)?;
         deletion::migrate(&db)?;
         Ok(Self(db))
@@ -399,7 +400,7 @@ impl History {
     fn shared_scope(&self) -> Result<String> {
         // Older installations have no deadlines until the GUI upgrades the database.
         let grant = if sharing::has_deadline(&self.0)? {
-            "(shared=1 OR share_until>unixepoch())"
+            sharing::ACTIVE_GRANT
         } else {
             "shared=1"
         };

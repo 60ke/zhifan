@@ -4,6 +4,11 @@ use super::History;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 
+// The first clause matches the partial index. A timed grant can expire
+// without any write, so the second clause must check the live clock.
+pub(super) const ACTIVE_GRANT: &str =
+    "(shared=1 OR share_until>0) AND (shared=1 OR share_until>unixepoch())";
+
 pub(super) fn has_deadline(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clips') WHERE name='share_until')",
@@ -21,6 +26,8 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         )?;
     }
     tx.execute_batch("CREATE INDEX IF NOT EXISTS clips_deadline ON clips(share_until) WHERE share_until>0;
+    CREATE INDEX IF NOT EXISTS clips_grants_recent ON clips(created,ordinal,id)
+      WHERE shared=1 OR share_until>0;
     -- A clip can cross the retention cutoff between hourly cleanups. Neither
     -- starring it nor extending retention may make an old grant visible again.
     CREATE TRIGGER IF NOT EXISTS revoke_aged_favorite AFTER UPDATE OF favorite ON clips
