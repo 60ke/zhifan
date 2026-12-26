@@ -123,7 +123,7 @@ struct RestoreOrigin {
 pub(crate) struct HistoryView {
     criteria: Search,
     anchor: Option<Anchor>,
-    saved_results: Option<(Search, Anchor)>,
+    saved_results: Vec<(Search, Anchor)>,
     missing: bool,
     before_restore: Option<RestoreOrigin>,
 }
@@ -314,7 +314,7 @@ pub struct Panel {
     criteria: Search,
     matcher: zhifan::search::Matcher,
     // IDs stay stable when clipboard entries arrive during an async search.
-    saved_results: Option<(Search, Anchor)>,
+    saved_results: Vec<(Search, Anchor)>,
     pending_location: Option<Anchor>,
     deferred_first: Option<Anchor>,
     saved_id: Option<i64>,
@@ -691,7 +691,7 @@ impl Panel {
             {
                 self.deferred_first = Some(self.anchor_for(id));
             }
-            if (self.selected > 0 || self.saved_results.is_some() || self.preview.is_some())
+            if (self.selected > 0 || !self.saved_results.is_empty() || self.preview.is_some())
                 && self.pending_location.is_none()
                 && !self.location_missing
             {
@@ -1109,7 +1109,7 @@ impl Panel {
             && self.criteria.restored.is_none()
             && self.undo.is_none()
             && self.selection.mode == Mode::Off
-            && self.saved_results.is_none()
+            && self.saved_results.is_empty()
             && self.saved_outside_filter().is_none()
     }
 
@@ -1117,9 +1117,41 @@ impl Panel {
         self.deferred_first = None;
         self.recent_restore = None;
         self.saved_id = None;
-        self.saved_results = None;
+        self.saved_results.clear();
         self.pending_location = None;
         self.location_missing = false;
+    }
+
+    fn remember_results(&mut self, id: i64) {
+        if self.saved_results.len() == 32 {
+            self.saved_results.remove(0);
+        }
+        self.saved_results
+            .push((self.criteria.clone(), self.anchor_for(id)));
+    }
+
+    fn browse_tag(&mut self, id: i64, tag: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.mode != Mode::Off || self.row_index(id).is_none() {
+            return;
+        }
+        let criteria = Search {
+            text: format!("#{tag}"),
+            restored: self.criteria.restored.clone(),
+            ..Search::default()
+        };
+        self.cancel_submit();
+        self.stop_wheel();
+        if self.criteria != criteria {
+            self.remember_results(id);
+        }
+        let view = HistoryView {
+            criteria,
+            anchor: Some(Anchor::centered(id)),
+            saved_results: std::mem::take(&mut self.saved_results),
+            before_restore: self.before_restore.take(),
+            missing: false,
+        };
+        self.restore_view(view, w, cx);
     }
 
     fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
@@ -1162,11 +1194,11 @@ impl Panel {
                     && (self.row_index(id).is_some()
                         || self.saved_outside_filter() == Some(id)) =>
             {
-                self.saved_results = Some((self.criteria.clone(), self.anchor_for(id)));
+                self.remember_results(id);
                 (Search::default(), Anchor::centered(id))
             }
             ReturnResults => {
-                let Some(saved) = self.saved_results.take() else {
+                let Some(saved) = self.saved_results.pop() else {
                     return;
                 };
                 saved
@@ -1176,7 +1208,7 @@ impl Panel {
         let view = HistoryView {
             criteria,
             anchor: Some(anchor),
-            saved_results: self.saved_results.take(),
+            saved_results: std::mem::take(&mut self.saved_results),
             before_restore: self.before_restore.take(),
             missing: false,
         };
@@ -1311,7 +1343,7 @@ impl Panel {
                             let old = p.selected;
                             let follow_head = old == 0
                                 && p.selection.mode == Mode::Off
-                                && p.saved_results.is_none()
+                                && p.saved_results.is_empty()
                                 && p.preview.is_none()
                                 && p.editing.is_none();
                             let located = ids.iter().position(|&i| i == id);
@@ -2445,7 +2477,7 @@ impl Render for Panel {
                         p.trigger(Back, w, cx)
                     } else if !p.focus.is_focused(w) {
                         p.focus.focus(w)
-                    } else if p.saved_results.is_some() {
+                    } else if !p.saved_results.is_empty() {
                         p.trigger(ReturnResults, w, cx)
                     } else if p.criteria.restored.is_some() {
                         p.trigger(ToggleRestored, w, cx)
@@ -3483,12 +3515,12 @@ impl Render for Panel {
             (false, false) => "全部历史",
         };
         let tabs = || {
-            if self.criteria.restored.is_some() {
+            if self.criteria.restored.is_some() && self.saved_results.is_empty() {
                 return line()
                     .child(control("‹ 返回筛选", ToggleRestored).text_color(rgb(accent)))
                     .child(div().text_size(px(12.)).child("本次恢复"));
             }
-            if self.saved_results.is_some() {
+            if !self.saved_results.is_empty() {
                 return line()
                     .child(control("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
                     .when(!self.history && !compact, |s| {
@@ -3867,11 +3899,31 @@ impl Render for Panel {
                         let tags = || {
                             let (labels, ranges) = self.matcher.card_tags(&r.tags);
                             let highlights = ranges.into_iter().map(|range| (range, hit));
+                            let labels = SharedString::from(labels);
+                            let text = StyledText::new(labels.clone()).with_highlights(highlights);
+                            let layout = text.layout().clone();
                             div()
                                 .text_color(rgb(accent))
                                 .text_size(px(12.))
                                 .truncate()
-                                .child(StyledText::new(labels).with_highlights(highlights))
+                                .when(!picking && !labels.is_empty(), |s| {
+                                    s.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                                            if e.modifiers != Modifiers::default() {
+                                                return;
+                                            }
+                                            if let Ok(index) = layout.index_for_position(e.position)
+                                                && let Some(tag) = tag_at(&labels, index)
+                                            {
+                                                cx.stop_propagation();
+                                                w.prevent_default();
+                                                p.browse_tag(id, tag, w, cx);
+                                            }
+                                        }),
+                                    )
+                                })
+                                .child(text)
                         };
                         let preview = || {
                             let base = div().min_h_0().overflow_hidden().flex_1();
@@ -4054,6 +4106,26 @@ impl Render for Panel {
     }
 }
 
+// Work from the rendered order: highlighted labels may have moved to the front.
+fn tag_at(labels: &str, index: usize) -> Option<&str> {
+    let before = labels.get(..index)?;
+    let after = labels.get(index..)?;
+    // The right half of a final glyph can resolve to the next caret
+    // position, including the trailing separator.
+    if after.is_empty() || after.starts_with(' ') {
+        return before
+            .rsplit(' ')
+            .next()?
+            .strip_prefix('#')
+            .filter(|tag| !tag.is_empty());
+    }
+    let start = before.rfind(' ').map_or(0, |i| i + 1);
+    let end = index + after.find(' ').unwrap_or(after.len());
+    labels[start..end]
+        .strip_prefix('#')
+        .filter(|tag| !tag.is_empty())
+}
+
 // Decay by elapsed time so fast refresh rates do not shorten the wheel animation.
 fn ease(current: f64, target: f64, elapsed: Duration) -> f64 {
     let dt = elapsed.as_secs_f64().min(0.05);
@@ -4160,6 +4232,23 @@ fn scroll_target(offset: f64, target: f64, delta: f64, extent: f64, precise: boo
 #[cfg(test)]
 mod tests {
     use super::{Duration, ListMove, ease, scroll_target, visible_centers};
+    #[test]
+    fn tag_hit_uses_rendered_label_order_and_utf8_boundaries() {
+        let matcher = super::Search {
+            text: "#blue".into(),
+            ..Default::default()
+        }
+        .compile()
+        .unwrap();
+        let (labels, _) = matcher.card_tags("设计 blue");
+        assert_eq!(super::tag_at(&labels, 1), Some("blue"));
+        assert_eq!(super::tag_at(&labels, 5), Some("blue"));
+        assert_eq!(super::tag_at(&labels, 6), Some("设计"));
+        assert_eq!(super::tag_at(&labels, 8), None);
+        assert_eq!(super::tag_at(&labels, 10), Some("设计"));
+        assert_eq!(super::tag_at(&labels, 99), None);
+    }
+
     #[test]
     fn navigation_clamps_each_step_before_reversing() {
         let replay = |keys: &[&str], last| {

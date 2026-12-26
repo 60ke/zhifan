@@ -116,6 +116,8 @@ cargo run --locked
 
 ### 浏览和复用标签
 
+在快捷面板或全部历史中，单击卡片上的 `#标签` 可浏览同标签的记录，不会复制或粘贴。浏览时暂时放开原来的关键词、日期、收藏和类型条件。「本次恢复」内只浏览该批记录。按 Esc 或点击「返回结果」逐级回到原筛选和所点卡片，最多保留 32 步。手动修改搜索条件会清空返回路径。多选时点击标签仍然勾选整条记录。
+
 在全部历史点[浏览标签](design/runtime-tags.png)，或在快捷面板、历史列表、编辑器和批量标签输入框按 Ctrl+G（macOS 可用 ⌘G）。点击多个标签后再应用，按 Esc 或点击浮层外部取消。
 
 - 列表按全部历史中使用标签的记录数排序，区分原始拼写。每次打开在后台重新统计，不包含尚未保存的修改。每页最多显示 36 个标签。
@@ -391,7 +393,7 @@ Debian 开发包版本采用 `0.1.0~dev.<构建时间>+git<提交前12位>`。�
 | E、T | 在列表或预览中编辑正文、编辑标签，按 Ctrl+S 保存 |
 | Ctrl+G | 浏览或复用已有标签 |
 | Ctrl+S、Ctrl+Shift+S | 编辑器中保存、另存为新记录 |
-| Enter、单击卡片、Alt+数字 | 复制所选项或当前视口对应的卡片 |
+| Enter、单击卡片正文、Alt+数字 | 复制所选项或当前视口对应的卡片 |
 | Esc | 逐级退出预览、编辑或输入，最后收起面板 |
 
 设置中带轮廓的按钮是键盘焦点。清理和撤销共享时，先按 Tab 选择「取消」，再按一次 Tab 可选中确认按钮。直接按回车不会确认，按 Esc 可取消。进入快捷面板的设置会解除本次直接粘贴的目标。退出设置后如需直接粘贴，请回到目标应用重新唤醒知返。
@@ -513,6 +515,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/restored.py tar
 # 检查实际 60 秒撤销期限
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/card_tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_conflict.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
