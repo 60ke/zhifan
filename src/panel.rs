@@ -1,10 +1,14 @@
+mod pictures;
 use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
     Sizable,
     input::{Input, InputEvent, InputState},
 };
-use zhifan::Clip;
+use zhifan::{
+    Clip,
+    search::{Filter as Kind, Search},
+};
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -31,7 +35,7 @@ enum Command {
     Set(&'static str, &'static str),
     Jump(usize),
     Preview(i64),
-    Filter(&'static str),
+    Filter(Kind),
 }
 
 pub struct Panel {
@@ -41,8 +45,8 @@ pub struct Panel {
     history: bool,
     side: bool,
     starred: bool,
-    filter: &'static str,
-    preview: Option<(i64, String, Option<Arc<Image>>)>,
+    filter: Kind,
+    preview: Option<(i64, String, bool)>,
     span: f32,
     settings: bool,
     search: Entity<InputState>,
@@ -52,8 +56,12 @@ pub struct Panel {
     confirm_delete: bool,
     archiving: bool,
     pending: Option<&'static str>,
-    images: std::collections::HashMap<i64, Arc<Image>>,
-    rows: Vec<Clip>,
+    images: pictures::Pictures,
+    ids: Vec<i64>,
+    cards: std::collections::HashMap<i64, Clip>,
+    criteria: Search,
+    searching: Option<Arc<()>>,
+    submit: Option<std::time::Instant>,
     selected: usize,
     offset: f32,
     last_frame: Option<std::time::Instant>,
@@ -80,31 +88,36 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder("搜索剪贴板 · #标签"));
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder("搜索剪贴板 · #标签 关键词"));
         search.update(cx, |s, cx| s.set_value(query, w, cx));
         let body = cx.new(|cx| InputState::new(w, cx).multi_line(true).rows(4));
         let tags = cx.new(|cx| InputState::new(w, cx).placeholder("添加标签，用空格分隔"));
         cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
             InputEvent::Change => {
+                p.message.clear();
                 p.selected = 0;
                 p.target = 0.;
                 p.offset = 0.;
-                p.refresh(cx)
+                p.refresh(w, cx)
             }
             InputEvent::PressEnter { .. } => {
-                if let Some(row) = p.rows.first() {
-                    p.trigger(Command::Copy(row.id), w, cx)
+                if p.searching.is_some() {
+                    p.submit = Some(std::time::Instant::now());
+                } else if let Some(&id) = p.ids.first() {
+                    p.trigger(Command::Copy(id), w, cx)
                 }
             }
             _ => (),
         })
         .detach();
-        cx.observe(&model, |p, _, cx| p.refresh(cx)).detach();
+        cx.observe_in(&model, w, |p, _, w, cx| p.refresh(w, cx))
+            .detach();
         let focus = cx.focus_handle();
         focus.focus(w);
         #[cfg(target_os = "linux")]
         cx.observe_window_activation(w, |p, w, _| {
             if !w.is_window_active() {
+                p.submit = None;
                 // Sway may queue a leave while moving a scratchpad window back.
                 // Invalidate the target unless the compositor already confirms focus.
                 if p.sway_target.is_some() && !sway::panel_focused() {
@@ -119,10 +132,12 @@ impl Panel {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         cx.observe_window_activation(w, |p, w, _| {
             if !w.is_window_active() {
+                p.submit = None;
                 p.native_target = None;
             }
         })
         .detach();
+        cx.on_release(|p, cx| p.images.release(cx)).detach();
         let mut p = Self {
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             native_target: None,
@@ -142,7 +157,7 @@ impl Panel {
             history,
             side,
             starred: false,
-            filter: "所有类型",
+            filter: Kind::All,
             preview: None,
             span: 0.,
             settings: false,
@@ -154,7 +169,11 @@ impl Panel {
             pending: None,
             archiving: false,
             images: Default::default(),
-            rows: vec![],
+            ids: vec![],
+            cards: Default::default(),
+            criteria: Search::default(),
+            searching: None,
+            submit: None,
             selected: 0,
             offset: 0.,
             last_frame: None,
@@ -179,7 +198,7 @@ impl Panel {
             })
             .detach();
         }
-        p.refresh(cx);
+        p.refresh(w, cx);
         p
     }
     #[cfg(target_os = "linux")]
@@ -275,10 +294,10 @@ impl Panel {
             }
             Event::Show => self.present("", w, cx),
             Event::History => {
-                self.act(ShowHistory, cx);
+                self.act(ShowHistory, w, cx);
             }
             Event::Toggle => {
-                self.act(Record, cx);
+                self.act(Record, w, cx);
             }
             Event::Quit => cx.quit(),
             Event::Recording(_) => {}
@@ -419,43 +438,89 @@ impl Panel {
             self.hide(w)
         }
     }
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        let old = self.rows.get(self.selected).map(|r| r.id);
-        match self
-            .model
-            .read(cx)
-            .db
-            .list(&self.search.read(cx).value(), self.starred)
-        {
-            Ok(mut rows) => {
-                rows.retain(|r| match self.filter {
-                    "图片" => r.image,
-                    "文本" => !r.image,
-                    "有标签" => !r.tags.is_empty(),
-                    "已共享" => r.shared,
-                    _ => true,
-                });
-                if let Some((id, _, _)) = &self.preview
-                    && !rows.iter().any(|r| r.id == *id)
-                {
-                    self.preview = None;
-                }
-                self.rows = rows;
-                if self.selected > 0 {
-                    self.selected = self
-                        .rows
-                        .iter()
-                        .position(|r| Some(r.id) == old)
-                        .unwrap_or(0);
-                }
-            }
-            Err(e) => self.message = e.to_string(),
+    fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.submit = None;
+        let criteria = Search {
+            text: self.search.read(cx).value().trim().to_string(),
+            favorites: self.starred,
+            filter: self.filter,
+        };
+        let changed = self.criteria != criteria;
+        if changed {
+            self.ids.clear();
+            self.cards.clear();
+            self.preview = None;
+            self.criteria = criteria.clone();
         }
+        // Only the latest request owns a strong reference. Superseded SQLite
+        // scans stop at their next progress callback and never replace the list.
+        let current = Arc::new(());
+        let alive = Arc::downgrade(&current);
+        self.searching = Some(current);
+        let path = self.model.read(cx).db_path.clone();
+        cx.spawn_in(w, async move |weak, cx| {
+            if changed && !criteria.text.is_empty() {
+                Timer::after(Duration::from_millis(55)).await;
+            }
+            if alive.strong_count() == 0 {
+                return;
+            }
+            let cancel = alive.clone();
+            let result = cx
+                .background_spawn(async move { criteria.run(&path, cancel) })
+                .await;
+            let _ = weak.update_in(cx, |p, w, cx| {
+                if alive.strong_count() == 0 {
+                    return;
+                }
+                p.searching = None;
+                p.cards.clear();
+                match result {
+                    Ok(ids) => {
+                        if let Some((id, _, _)) = &p.preview
+                            && !ids.contains(id)
+                        {
+                            p.preview = None;
+                        }
+                        if p.selected > 0 {
+                            let old = p.selected;
+                            p.selected = p
+                                .ids
+                                .get(old)
+                                .and_then(|id| ids.iter().position(|i| i == id))
+                                .unwrap_or_else(|| old.min(ids.len().saturating_sub(1)));
+                            let shift = (p.selected as f32 - old as f32) * p.step;
+                            p.offset = (p.offset + shift).max(0.);
+                            p.target = (p.target + shift).max(0.);
+                        }
+                        p.ids = ids;
+                    }
+                    Err(e) => {
+                        p.ids.clear();
+                        p.selected = 0;
+                        p.message = format!("读取历史失败 · {e}");
+                    }
+                }
+                if let Some(pressed) = p.submit.take()
+                    && w.is_window_active()
+                    && p.search.read(cx).focus_handle(cx).is_focused(w)
+                    && let Some(&id) = p.ids.first()
+                {
+                    if pressed.elapsed() < Duration::from_millis(500) {
+                        p.trigger(Command::Copy(id), w, cx);
+                    } else {
+                        p.message = "搜索完成，请再次回车".into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
-    fn act(&mut self, a: Command, cx: &mut Context<Self>) -> bool {
+    fn act(&mut self, a: Command, w: &Window, cx: &mut Context<Self>) -> bool {
         self.message.clear();
-        let result = self.execute(a, cx);
+        let result = self.execute(a, w, cx);
         cx.notify();
         match result {
             Ok(()) => true,
@@ -465,13 +530,13 @@ impl Panel {
             }
         }
     }
-    fn execute(&mut self, a: Command, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    fn execute(&mut self, a: Command, w: &Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
         use Command::*;
         let model = self.model.clone();
         let db = &model.read(cx).db;
         match a {
             Copy(id) => {
-                let content = if self.rows.iter().any(|r| r.id == id && r.image) {
+                let content = if db.is_image(id)? {
                     let image = Image::from_bytes(ImageFormat::Png, db.png(id)?);
                     model.update(cx, |m, cx| m.output.write(&image, cx))?;
                     Content::Png(image)
@@ -572,16 +637,11 @@ impl Panel {
                 self.selected = 0;
                 self.offset = 0.;
                 self.target = 0.;
-                self.refresh(cx);
+                self.refresh(w, cx);
                 return Ok(());
             }
             Preview(id) => {
-                let image = if self.rows.iter().any(|r| r.id == id && r.image) {
-                    Some(Arc::new(Image::from_bytes(ImageFormat::Png, db.png(id)?)))
-                } else {
-                    None
-                };
-                self.preview = Some((id, db.body(id)?, image));
+                self.preview = Some((id, db.body(id)?, db.is_image(id)?));
                 return Ok(());
             }
             Back => {
@@ -597,12 +657,16 @@ impl Panel {
                 self.target = 0.;
             }
             Jump(index) => {
-                self.selected = index.min(self.rows.len().saturating_sub(1));
+                self.selected = index.min(self.ids.len().saturating_sub(1));
                 let left = self.selected as f32 * self.step;
                 self.target = self
                     .target
                     .clamp((left + self.step - self.span).max(0.).min(left), left)
                     .min(self.extent);
+                if (self.target - self.offset).abs() > self.span * 2. {
+                    self.offset = self.target;
+                    self.last_frame = None;
+                }
                 return Ok(());
             }
             Edit(..) | Close | Quit | Archive(_) => unreachable!(),
@@ -664,7 +728,7 @@ impl Panel {
         if let Command::Archive(import) = a {
             self.choose_archive(import, cx)
         } else if let Command::Edit(id, tag) = a {
-            let Some(row) = self.rows.iter().find(|r| r.id == id) else {
+            let Ok(row) = self.criteria.preview(&self.model.read(cx).db, id) else {
                 return;
             };
             let Ok(text) = self.model.read(cx).db.body(id) else {
@@ -691,7 +755,7 @@ impl Panel {
             }
         } else {
             self.focus.focus(w);
-            if !self.act(a, cx) {
+            if !self.act(a, w, cx) {
                 return;
             }
             if matches!(a, Command::Copy(_)) {
@@ -839,22 +903,22 @@ impl Render for Panel {
                 {
                     let index = (p.offset / p.step) as usize + n - 1;
                     if (index as f32 * p.step) < p.offset + p.span
-                        && let Some(row) = p.rows.get(index)
+                        && let Some(&id) = p.ids.get(index)
                     {
-                        p.trigger(Copy(row.id), w, cx);
+                        p.trigger(Copy(id), w, cx);
                     }
                     return;
                 }
-                if let Some(r) = p.rows.get(p.selected) {
+                if let Some(&id) = p.ids.get(p.selected) {
                     let action = match key {
                         "left" | "up" => Jump(p.selected.saturating_sub(1)),
                         "right" | "down" => Jump(p.selected + 1),
-                        "space" => Preview(r.id),
-                        "end" => Jump(p.rows.len() - 1),
+                        "space" => Preview(id),
+                        "end" => Jump(p.ids.len() - 1),
                         "home" => Jump(0),
-                        "enter" => Copy(r.id),
-                        "e" => Edit(r.id, false),
-                        "t" => Edit(r.id, true),
+                        "enter" => Copy(id),
+                        "e" => Edit(id, false),
+                        "t" => Edit(id, true),
                         _ => return,
                     };
                     p.trigger(action, w, cx)
@@ -868,6 +932,9 @@ impl Render for Panel {
         let root = root.when(!msg.is_empty() && self.editing.is_some(), |s| {
             s.child(msg.clone())
         });
+        if self.preview.is_none() {
+            self.images.close_preview(w);
+        }
         if let Some((id, body, image)) = &self.preview {
             let bar = line()
                 .child(btn("‹ 返回", Back))
@@ -880,10 +947,14 @@ impl Render for Panel {
                 .bg(gradient(surface))
                 .rounded_lg()
                 .p_2();
-            return root.child(bar).child(if let Some(image) = image {
-                content
-                    .child(img(image.clone()).size_full())
-                    .into_any_element()
+            return root.child(bar).child(if *image {
+                self.images.request(*id, true, &m.db_path, cx);
+                match self.images.full(*id) {
+                    Some(Some(image)) => content.child(img(image.clone()).size_full()),
+                    Some(None) => content.child("无法读取图片"),
+                    None => content.child("正在加载图片…"),
+                }
+                .into_any_element()
             } else {
                 content
                     .id("full-text")
@@ -1078,7 +1149,7 @@ impl Render for Panel {
         } else {
             (card_h * 1.05).max(186.) + 10.
         };
-        self.extent = (self.rows.len() as f32 * self.step - span).max(0.);
+        self.extent = (self.ids.len() as f32 * self.step - span).max(0.);
         self.target = self.target.clamp(0., self.extent);
         if (self.target - self.offset).abs() > 0.6 {
             let now = std::time::Instant::now();
@@ -1095,16 +1166,19 @@ impl Render for Panel {
         }
         self.offset = self.offset.min(self.extent);
         let start = (self.offset / self.step) as usize;
-        let total = self.rows.len();
+        let total = self.ids.len();
         let n = (span / self.step).ceil() as usize + 1;
-        let visible = &self.rows[start.min(total)..(start + n).min(total)];
-        self.images
-            .retain(|id, _| visible.iter().any(|r| r.id == *id));
-        for row in visible.iter().filter(|r| r.image) {
-            if let std::collections::hash_map::Entry::Vacant(entry) = self.images.entry(row.id)
-                && let Ok(data) = m.db.png(row.id)
+        let visible = &self.ids[start.min(total)..(start + n).min(total)];
+        self.cards.retain(|id, _| visible.contains(id));
+        self.images.retain(visible, w);
+        for &id in visible {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.cards.entry(id)
+                && let Ok(card) = self.criteria.preview(&m.db, id)
             {
-                entry.insert(Arc::new(Image::from_bytes(ImageFormat::Png, data)));
+                entry.insert(card);
+            }
+            if self.cards.get(&id).is_some_and(|r| r.image) {
+                self.images.request(id, false, &m.db_path, cx);
             }
         }
         let position = format!("{}/{}", (start + 1).min(total), total);
@@ -1192,13 +1266,19 @@ impl Render for Panel {
         if self.history {
             root = root.child(
                 line().children(
-                    ["所有类型", "文本", "图片", "有标签", "已共享"]
-                        .into_iter()
-                        .map(|name| {
-                            btn(name, Filter(name)).when(name == self.filter, |s| {
-                                s.bg(rgb(card)).text_color(rgb(accent))
-                            })
-                        }),
+                    [
+                        ("所有类型", Kind::All),
+                        ("文本", Kind::Text),
+                        ("图片", Kind::Images),
+                        ("有标签", Kind::Tagged),
+                        ("已共享", Kind::Shared),
+                    ]
+                    .into_iter()
+                    .map(|(name, kind)| {
+                        btn(name, Filter(kind)).when(kind == self.filter, |s| {
+                            s.bg(rgb(card)).text_color(rgb(accent))
+                        })
+                    }),
                 ),
             );
         }
@@ -1210,14 +1290,17 @@ impl Render for Panel {
                     .flex_col()
                     .items_center()
                     .text_color(rgb(muted))
-                    .child(
-                        if self.starred || !self.search.read(cx).value().is_empty() {
-                            "没有匹配的记录"
-                        } else {
-                            "文本与 PNG 将明文保存在本机"
-                        },
-                    )
-                    .when(m.recording, |s| {
+                    .child(if self.searching.is_some() {
+                        "正在查找…"
+                    } else if self.starred
+                        || self.filter != Kind::All
+                        || !self.search.read(cx).value().is_empty()
+                    {
+                        "没有匹配的记录"
+                    } else {
+                        "文本与 PNG 将明文保存在本机"
+                    })
+                    .when(m.recording && self.searching.is_none(), |s| {
                         s.child(btn("保存当前剪贴板", SaveClipboard))
                     }),
             );
@@ -1238,7 +1321,7 @@ impl Render for Panel {
                 p.selected = p
                     .selected
                     .clamp(first, last.saturating_sub(1).max(first))
-                    .min(p.rows.len().saturating_sub(1));
+                    .min(p.ids.len().saturating_sub(1));
                 if e.delta.precise() {
                     p.offset = p.target
                 }
@@ -1246,11 +1329,10 @@ impl Render for Panel {
             }));
         root.child(
             list.children(
-                self.rows
+                visible
                     .iter()
                     .enumerate()
-                    .skip(start)
-                    .take(n)
+                    .filter_map(|(i, id)| self.cards.get(id).map(|row| (i + start, row)))
                     .map(|(i, r)| {
                         let id = r.id;
                         let selected = self.selected == i;
@@ -1311,7 +1393,7 @@ impl Render for Panel {
                         };
                         let preview = || {
                             let base = div().min_h_0().overflow_hidden().flex_1();
-                            if !vertical && let Some(image) = self.images.get(&id) {
+                            if !vertical && let Some(image) = self.images.get(id) {
                                 return base
                                     .flex()
                                     .items_center()
@@ -1367,7 +1449,7 @@ impl Render for Panel {
                                     .gap_2()
                                     .mb(px(6.))
                                     .when(i == start, |s| s.mt(shift))
-                                    .when_some(self.images.get(&id), |s, image| {
+                                    .when_some(self.images.get(id), |s, image| {
                                         s.child(
                                             img(image.clone()).size(px(card_h - 22.)).rounded_md(),
                                         )
@@ -1423,7 +1505,9 @@ impl Render for Panel {
 // Decay by elapsed time so fast refresh rates do not shorten the wheel animation.
 fn ease(current: f32, target: f32, elapsed: Duration) -> f32 {
     let dt = elapsed.as_secs_f32().min(0.05);
-    current + (target - current) * (1. - (-dt / 0.043).exp())
+    let next = current + (target - current) * (1. - (-dt / 0.043).exp());
+    // At the end of a long history, a subpixel step can round to zero.
+    if next == current { target } else { next }
 }
 
 fn scroll_target(offset: f32, target: f32, delta: f32, extent: f32, precise: bool) -> f32 {
@@ -1449,6 +1533,13 @@ mod tests {
             }
             assert!((offset - 293.78).abs() < 0.1, "{fps} Hz: {offset}");
         }
+    }
+    #[test]
+    fn animation_finishes_even_at_large_offsets() {
+        assert_eq!(
+            ease(20_000_000., 20_000_002., Duration::from_millis(8)),
+            20_000_002.
+        );
     }
     #[test]
     fn gestures_reverse_and_take_over_without_jumping() {

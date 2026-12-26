@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod search;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::PathBuf;
@@ -226,47 +227,38 @@ impl History {
             .0
             .query_row("SELECT body FROM clips WHERE id=?", [id], |r| r.get(0))?)
     }
-    pub fn list(&self, q: &str, favorites: bool) -> Result<Vec<Clip>> {
-        self.query(q, favorites, false)
+    pub fn is_image(&self, id: i64) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM images WHERE id=?)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
-    fn query(&self, q: &str, favorites: bool, mcp: bool) -> Result<Vec<Clip>> {
+    // MCP has a separate, permission-gated query. It never uses UI search results.
+    fn shared_query(&self, q: &str) -> Result<Vec<Clip>> {
         let q = q.trim();
-        let mut stmt=self.0.prepare("SELECT id,CASE WHEN ?2 THEN body ELSE substr(body,1,300) END,tags,favorite,shared,strftime('%m-%d %H:%M',created,'unixepoch','localtime'), EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
-        FROM clips WHERE (NOT ?1 OR favorite)
-        AND (NOT ?2 OR (shared AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id) AND (SELECT value FROM settings WHERE key='mcp')='on'))
-        AND (NOT ?2 OR favorite OR created >= unixepoch() - 86400 * COALESCE(
+        let mut stmt=self.0.prepare("SELECT id,body,tags,favorite,shared,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0
+        FROM clips WHERE shared AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
+        AND (SELECT value FROM settings WHERE key='mcp')='on'
+        AND (favorite OR created >= unixepoch() - 86400 * COALESCE(
             (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
-        AND CASE WHEN ?3 THEN instr(' '||lower(tags)||' ',' '||lower(?4)||' ')
-        ELSE instr(lower(body),lower(?4)) OR instr(lower(tags),lower(?4)) END
-        ORDER BY created DESC,id DESC LIMIT ?5")?;
+        AND CASE WHEN ?1 THEN instr(' '||lower(tags)||' ',' '||lower(?2)||' ')
+        ELSE instr(lower(body),lower(?2)) OR instr(lower(tags),lower(?2)) END
+        ORDER BY created DESC,id DESC LIMIT 20")?;
         let rows = stmt.query_map(
-            params![
-                favorites,
-                mcp,
-                q.starts_with('#'),
-                q.strip_prefix('#').unwrap_or(q),
-                if mcp { 20 } else { -1 }
-            ],
-            |r| {
-                Ok(Clip {
-                    id: r.get(0)?,
-                    body: r.get(1)?,
-                    tags: r.get(2)?,
-                    favorite: r.get(3)?,
-                    shared: r.get(4)?,
-                    time: r.get(5)?,
-                    image: r.get(6)?,
-                })
-            },
+            params![q.starts_with('#'), q.strip_prefix('#').unwrap_or(q)],
+            Clip::from_row,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
-    pub fn shared_search(q: &str) -> Result<Vec<Clip>> {
-        let db = Self(Connection::open_with_flags(
-            path()?,
+    pub fn reader(path: &std::path::Path) -> Result<Self> {
+        Ok(Self(Connection::open_with_flags(
+            path,
             OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?);
-        db.query(q, false, true)
+        )?))
+    }
+    pub fn shared_search(q: &str) -> Result<Vec<Clip>> {
+        Self::reader(&path()?)?.shared_query(q)
     }
 }
 #[cfg(test)]
@@ -283,7 +275,7 @@ mod tests {
         assert_eq!(h.png(id).unwrap(), png);
         h.set("mcp", "on").unwrap();
         h.share(id, true).unwrap();
-        assert!(h.query("", false, true).unwrap().is_empty());
+        assert!(h.shared_query("").unwrap().is_empty());
         let duplicate = h.duplicate(id, "副本", "新").unwrap();
         h.delete(id).unwrap();
         assert_eq!(h.png(duplicate).unwrap(), png);
@@ -306,7 +298,7 @@ mod tests {
     fn sharing_requires_two_grants_and_expires_on_edit() {
         let h = store();
         let id = h.save(None, "secret", "shared").unwrap();
-        let exposed = || h.query("", false, true).unwrap().len();
+        let exposed = || h.shared_query("").unwrap().len();
         h.set("mcp", "on").unwrap();
         assert_eq!(exposed(), 0);
         h.share(id, true).unwrap();

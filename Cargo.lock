@@ -8020,6 +8020,7 @@ dependencies = [
  "directories",
  "gpui",
  "gpui-component",
+ "image",
  "ksni",
  "png 0.18.1",
  "raw-window-handle",

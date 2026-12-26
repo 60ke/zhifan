@@ -46,6 +46,7 @@ fn read(cx: &App) -> Option<Content> {
 }
 
 struct Model {
+    db_path: std::path::PathBuf,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     shortcut: bool,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -274,7 +275,7 @@ fn main() -> anyhow::Result<()> {
     let Some(requests) = instance::acquire(&path, &startup)? else {
         return Ok(());
     };
-    let db = History::open(rusqlite::Connection::open(path)?)?;
+    let db = History::open(rusqlite::Connection::open(&path)?)?;
     db.expire()?;
     Application::new().run(move |cx| {
         gpui_component::init(cx);
@@ -344,6 +345,7 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             Model {
+                db_path: path,
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 shortcut: false,
                 #[cfg(any(target_os = "windows", target_os = "macos"))]

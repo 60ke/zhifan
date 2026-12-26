@@ -29,9 +29,13 @@ cargo run --locked
 - 每次启动默认暂停。点「开启记录」后再复制。忽略开启时已有内容和连续相同内容。X11 优先使用 XFixes 事件，并定时补查静默更新。没有 XFixes 时每 500 毫秒检查一次，连续快速复制仍可能漏记。支持非空文本（至多 256 KiB）与 PNG（至多 8 MiB、1200 万像素）。
 - Linux 在 `$XDG_DATA_HOME/zhifan/history.db`（默认 `~/.local/share/zhifan/history.db`）明文保存，暂停后仍保留历史。默认永久保留，无法可靠识别敏感信息，复制密码前请暂停。
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
-- 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
+- 滚轮按时间平滑滚动，触控板按像素跟随，点击定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。在界面输入 `#设计 #客户 登录页`，查找同时有两个标签、正文或标签包含「登录页」的记录。开头最多识别 16 个标签，其余内容作为连续关键词。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。X11 和 Sway 的主面板设置可即时调整位置和尺寸。其他环境或在历史窗口修改设置后可重启应用。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片和共享文本，收藏不受影响。SQLite 可能会保留已释放的文件空间供后续复用。
+
+### 大容量历史记录
+
+列表在后台检索排序后的记录编号，按需读取可见卡片。输入新查询时取消上一轮检索。搜索长文本时，卡片展示命中位置附近的片段，复制与编辑仍使用全文。列表使用最长边 512 像素的缩略图，离开可见区域后释放纹理。按 Space 预览原图，复制仍使用原始 PNG。
 
 ### Windows 与 macOS 开发版
 
@@ -117,7 +121,8 @@ Linux X11 虚拟桌面验证了文本采集、标签、搜索、小型 PNG 回�
 以下测试还需要 dbus-next、python-xlib、Tk、xclip、wl-clipboard、wtype 和 swaymsg。在专用虚拟桌面中执行，Wayland 测试会切换工作区并写入剪贴板。
 
 ```sh
-# 在隔离的 Xvfb 中
+# 在隔离的 24 位色深 Xvfb 中
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
