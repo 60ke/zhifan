@@ -69,6 +69,30 @@ def check(path):
         key("Down")
         key("Return")
         expect(b"row 02")
+        # Return to a non-first hit and navigate before the query settles.
+        burst("l", "Down", "Return")
+        expect(b"row 03")
+        burst("Escape", "Up", "Return")
+        expect(b"row 01")
+        burst("l", "Down", "space")
+        time.sleep(0.65)
+        key("Control_L", "Shift_L", "c")
+        expect(b"row 02")
+        key("Escape")
+        burst("Escape", "Return")
+        expect(b"row 01")
+        key("l")
+        time.sleep(0.45)
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE clips SET body='missing' WHERE body='row 01'")
+        time.sleep(1.5)
+        burst("Escape", "Down", "Return")
+        expect(b"row 01")  # no action may land on a different matching row
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE clips SET body='row 01' WHERE body='missing'")
+        time.sleep(1.5)
+        print(f"{width}px: missing return target cancels queued actions")
+        print(f"{width}px: immediate navigation from located and restored rows OK")
         print(f"{width}px: rapid arrows, paging, preview, cancellation and location OK")
 
 

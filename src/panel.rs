@@ -236,7 +236,7 @@ impl ListCopy {
 struct SearchTask {
     _alive: Arc<()>,
     accept_list_keys: bool,
-    waking: bool,
+    from_selection: bool,
     moves: Vec<ListMove>,
     view: Option<PendingView>,
     submit: Option<(std::time::Instant, FocusHandle, ListCopy)>,
@@ -1140,14 +1140,16 @@ impl Panel {
         self.criteria.restored = view.criteria.restored;
         self.location_missing = view.missing;
         self.message.clear();
-        self.refresh(w, cx);
+        // Explicit navigation can receive input while its anchor is resolving.
+        // Background refreshes and post-edit reloads must not queue actions.
+        self.start_search(w, cx, self.pending_location.is_some());
     }
 
     fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.start_search(w, cx, false);
     }
 
-    fn start_search(&mut self, w: &Window, cx: &mut Context<Self>, from_input: bool) {
+    fn start_search(&mut self, w: &Window, cx: &mut Context<Self>, interactive: bool) {
         if self.pending_location.is_none() && !self.location_missing {
             self.saved_id = None;
         }
@@ -1180,10 +1182,11 @@ impl Panel {
         let current = Arc::new(());
         let alive = Arc::downgrade(&current);
         let waking = std::mem::take(&mut self.refresh_on_show);
+        let from_selection = waking || (interactive && self.pending_location.is_some());
         self.searching = Some(SearchTask {
             _alive: current,
-            accept_list_keys: waking || (from_input && changed),
-            waking,
+            accept_list_keys: from_selection || (interactive && changed),
+            from_selection,
             moves: Vec::new(),
             view: None,
             submit: None,
@@ -1289,7 +1292,7 @@ impl Panel {
                     && p.pending_location.is_none()
                     && !p.location_missing
                 {
-                    let mut index = if task.waking { p.selected } else { 0 };
+                    let mut index = if task.from_selection { p.selected } else { 0 };
                     if !p.ids.is_empty() && !task.moves.is_empty() && p.focus.is_focused(w) {
                         for movement in task.moves {
                             index = movement.apply(index, p.ids.len() - 1);
@@ -2149,7 +2152,7 @@ impl Render for Panel {
                     && p.preview.is_none()
                     && let Some(task) = &mut p.searching
                     && task.accept_list_keys
-                    && (task.waking || p.pending_location.is_none())
+                    && (task.from_selection || p.pending_location.is_none())
                 {
                     w.prevent_default();
                     cx.stop_propagation();
