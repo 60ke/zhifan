@@ -56,6 +56,7 @@ impl Panel {
         if index >= self.ids.len() {
             return;
         }
+        self.selection.finish_range();
         self.selected = index;
         self.following_wheel = false;
         self.last_frame = None;

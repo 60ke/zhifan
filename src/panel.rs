@@ -1314,6 +1314,9 @@ impl Panel {
                             p.offset = (p.offset + shift).max(0.);
                             p.target = (p.target + shift).max(0.);
                         }
+                        if p.selection.mode == Mode::Picking && ids != p.ids {
+                            p.selection.finish_range();
+                        }
                         p.selection.reconcile(&ids);
                         p.ids = ids;
                     }
@@ -1869,6 +1872,7 @@ impl Panel {
                 return Ok(());
             }
             Jump(index) => {
+                self.selection.finish_range();
                 self.jump(index);
                 return Ok(());
             }
@@ -2681,7 +2685,16 @@ impl Render for Panel {
                         return;
                     }
                     if let Some(movement) = movement {
-                        p.trigger(Jump(movement.apply(p.selected, p.ids.len() - 1)), w, cx);
+                        let index = movement.apply(p.selected, p.ids.len() - 1);
+                        if p.history && mods.shift && !mods.alt && !mods.control && !mods.platform {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            if p.active_clip().is_some() {
+                                p.trigger(Manage(Bulk::Extend(index)), w, cx);
+                            }
+                        } else {
+                            p.trigger(Jump(index), w, cx);
+                        }
                         return;
                     }
                     let action = match key {
@@ -3664,6 +3677,7 @@ impl Render for Panel {
                     p.images.list_copy = None;
                 }
                 p.target = target;
+                p.selection.finish_range();
                 p.following_wheel = true;
                 if e.delta.precise() {
                     p.offset = p.target;

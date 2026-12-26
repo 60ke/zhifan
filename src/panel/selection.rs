@@ -21,6 +21,7 @@ pub(super) enum Action {
     Start,
     Cancel,
     Toggle(i64, bool),
+    Extend(usize),
     All,
     Tags,
     AskDelete,
@@ -32,11 +33,20 @@ pub(super) enum Action {
     Apply(Change),
 }
 
+// One flag per step away from the anchor records whether this gesture
+// added the row. Reversing never clears a previously checked row.
+struct KeyboardRange {
+    start: usize,
+    tip: usize,
+    added: Vec<bool>,
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub mode: Mode,
     pub ids: HashSet<i64>,
     anchor: Option<i64>,
+    range: Option<KeyboardRange>,
     preparing: Option<gpui::Task<()>>,
     pub review: Option<Review>,
     pub merge: Option<Merge>,
@@ -70,6 +80,40 @@ impl Selection {
             self.cancel_review();
         }
     }
+    pub fn finish_range(&mut self) {
+        self.range = None;
+    }
+
+    fn extend(&mut self, visible: &[i64], from: usize, to: usize) {
+        if from >= visible.len() || to >= visible.len() {
+            return;
+        }
+        if self.range.as_ref().is_none_or(|r| r.tip != from) {
+            self.mode = Mode::Picking;
+            self.anchor = Some(visible[from]);
+            self.ids.insert(visible[from]);
+            self.range = Some(KeyboardRange {
+                start: from,
+                tip: from,
+                added: Vec::new(),
+            });
+        }
+        let range = self.range.as_mut().unwrap();
+        while range.tip != to {
+            let next = if to > range.tip {
+                range.tip + 1
+            } else {
+                range.tip - 1
+            };
+            if next.abs_diff(range.start) > range.tip.abs_diff(range.start) {
+                range.added.push(self.ids.insert(visible[next]));
+            } else if range.added.pop() == Some(true) {
+                self.ids.remove(&visible[range.tip]);
+            }
+            range.tip = next;
+        }
+    }
+
     fn toggle(&mut self, visible: &[i64], id: i64, range: bool) {
         if range
             && let Some(anchor) = self.anchor
@@ -176,7 +220,14 @@ impl Panel {
         self.focus.focus(w);
         self.message.clear();
         cx.notify();
+        if !matches!(action, Extend(_)) {
+            self.selection.finish_range();
+        }
         match action {
+            Extend(index) => {
+                self.selection.extend(&self.ids, self.selected, index);
+                self.jump(index);
+            }
             Restore => self.restore_delete(cx),
             Start => self.selection.mode = Mode::Picking,
             Cancel => match self.selection.mode {
@@ -394,6 +445,47 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reverse_across_anchor_preserves_independent_picks() {
+        let rows = [18, 14, 13, 9, 4, 2];
+        let mut s = Selection::default();
+        s.toggle(&rows, 4, false);
+        s.extend(&rows, 2, 5);
+        assert_eq!(s.ids, HashSet::from([13, 9, 4, 2]));
+        s.extend(&rows, 5, 0);
+        assert_eq!(s.ids, HashSet::from([18, 14, 13, 4]));
+        s.extend(&rows, 0, 2);
+        assert_eq!(s.ids, HashSet::from([13, 4]));
+        s.finish_range();
+        s.extend(&rows, 2, 3);
+        s.extend(&rows, 3, 1);
+        assert_eq!(s.ids, HashSet::from([14, 13, 4]));
+    }
+
+    #[test]
+    fn every_range_endpoint_matches_original_picks_plus_interval() {
+        let rows = [6, 12, 1, 5, 9];
+        for mask in 0..(1 << rows.len()) {
+            for start in 0..rows.len() {
+                let mut s = Selection::default();
+                for (i, &id) in rows.iter().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        s.toggle(&rows, id, false);
+                    }
+                }
+                let original = s.ids.clone();
+                let mut tip = start;
+                for end in [start, 0, 4, 2, 2, 1, 3, start] {
+                    s.extend(&rows, tip, end);
+                    let mut expected = original.clone();
+                    expected.extend(&rows[start.min(end)..=start.max(end)]);
+                    assert_eq!(s.ids, expected);
+                    tip = end;
+                }
+            }
+        }
+    }
+
     #[test]
     fn range_uses_ids_and_new_rows_stay_unselected() {
         let mut selection = Selection::default();

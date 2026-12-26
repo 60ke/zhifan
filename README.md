@@ -138,6 +138,7 @@ cargo run --locked
 在「全部历史」点「多选」，或按住 Ctrl（macOS 可用 ⌘）点一条记录。单击切换选中状态，按住 Shift 再点另一条可以连续选择。宽窗口单行显示内容、标签、时间和操作，窄窗口自动换为双行。快捷面板保持单击复制。
 
 - 列表聚焦时，Ctrl+A 或 ⌘A 全选当前搜索结果，再按一次清空选择。修改筛选条件会退出多选。全选后收到的新记录不会自动选中。
+- 在「全部历史」列表按住 Shift 再按方向键、Page Up、Page Down、Home 或 End，从当前记录开始连续多选。反向移动可缩小范围，原先勾选的记录会保留。松开 Shift 后用方向键移到另一处，再按 Shift 组合键可追加一段。范围仅包含当前筛选结果。列表顺序或成员变化时保留仍在列表中的选择，下次从当前记录开始新范围。
 - 多选时用方向键移动，空格切换选择，Shift+空格连续选择。按 T 整理标签，回车添加，或点击「移除标签」。只撤销实际修改了标签的条目的 MCP 共享。
 - 滚动中点选或按空格勾选记录，列表会停在当前画面。多选时即使新记录插入顶部，键盘焦点也会留在原记录上。焦点所在记录消失后，空格和回车不会勾选相邻记录，需先用方向键或鼠标重新选择。
 - F 收藏，Shift+F 取消收藏。批量操作仅提供撤销共享，新增共享仍需逐条授权。
@@ -460,6 +461,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" cargo test --locked --bin zhifan replaced_clipboa
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel_selection.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/keyboard_range.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/midnight.py target/debug/zhifan
