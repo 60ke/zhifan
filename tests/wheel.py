@@ -2,8 +2,11 @@
 import sqlite3
 import subprocess
 import time
+from pathlib import Path
 
 from batch import X, d, key, run, xtest
+from fast_search import burst
+from reader import expect
 
 
 def wheel(button, count, delay=0.8):
@@ -16,6 +19,10 @@ def wheel(button, count, delay=0.8):
 
 def copy(*keys):
     key(*keys)
+    return clipboard()
+
+
+def clipboard():
     return subprocess.check_output(
         ["xclip", "-selection", "clipboard", "-out"], timeout=3
     ).decode()
@@ -75,6 +82,29 @@ def check(path):
     assert copy("Return") == "two"
     print("100k dock: wheel bursts, reversal, keyboard takeover and end clamp OK")
 
+    def stop_on_copy():
+        key("Home")
+        wheel(5, 30, 0.025)
+        key("Control_L", "c")
+        time.sleep(0.7)
+        chosen = clipboard()
+        settled = copy("Return")
+        assert settled == chosen, (chosen, settled)
+        wheel(5, 30, 0.025)
+        key("Return")
+        time.sleep(0.7)
+        chosen = clipboard()
+        settled = copy("Control_L", "c")
+        assert settled == chosen, (chosen, settled)
+        wheel(4, 10, 0.025)
+        key("Alt_L", "2")
+        time.sleep(0.7)
+        chosen = clipboard()
+        settled = copy("Alt_L", "2")
+        assert settled == chosen, (chosen, settled)
+        print("Wheel motion stops on copy and Alt numbering stays stable")
+
+    stop_on_copy()
     history = windows[1200]
     history.configure(stack_mode=X.Above)
     history.set_input_focus(X.RevertToParent, X.CurrentTime)
@@ -87,6 +117,37 @@ def check(path):
     assert copy("Return") == "card 12"
     assert copy("Alt_L", "1") == "card 12"
     print("History: partial leading row and Alt numbering OK")
+    stop_on_copy()
+
+    png = (Path(__file__).resolve().parents[1] / "design/B0.png").read_bytes()
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO images(id,png) VALUES(4,?)", (png,))
+    time.sleep(1.6)
+    for window in (history, dock):
+        window.configure(stack_mode=X.Above)
+        window.set_input_focus(X.RevertToParent, X.CurrentTime)
+        g = window.get_geometry()
+        xtest.fake_input(d, X.MotionNotify, x=g.x + 400, y=g.y + 160)
+        d.sync()
+        time.sleep(0.4)
+        key("Home")
+        key("Down")
+        assert copy("Control_L", "c") == "card 2"
+        key("Home")
+        # A detent at the leading edge cannot scroll the list.
+        burst("Return")
+        wheel(4, 1, 1)
+        assert subprocess.check_output(
+            ["xclip", "-selection", "clipboard", "-out", "-t", "image/png"], timeout=3
+        ) == png
+        key("Down")
+        assert copy("Control_L", "c") == "card 2"
+        key("Home")
+        burst("Return")
+        wheel(5, 15, 1)
+        expect("card 2")
+        assert copy("Control_L", "c") != "card 2"
+        print(f"{g.width}px: wheel cancels pending image copy")
 
 
 if __name__ == "__main__":

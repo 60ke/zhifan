@@ -1179,12 +1179,16 @@ impl Panel {
             }
         }
     }
-    fn jump(&mut self, index: usize) {
+    fn stop_wheel(&mut self) {
         if self.following_wheel {
             self.target = self.offset;
             self.following_wheel = false;
             self.last_frame = None;
         }
+    }
+
+    fn jump(&mut self, index: usize) {
+        self.stop_wheel();
         self.location_missing = false;
         self.selected = index.min(self.ids.len().saturating_sub(1));
         let left = self.selected as f64 * self.step;
@@ -1231,6 +1235,8 @@ impl Panel {
         let db = &model.read(cx).db;
         match a {
             Copy(id) | CopyOnly(id) => {
+                // Keep the current frame, including its Alt numbering, after a copy.
+                self.stop_wheel();
                 // A preview owns the displayed version even when the stored
                 // bytes or the record type changes in another window.
                 let content = match &self.preview {
@@ -3128,7 +3134,11 @@ impl Render for Panel {
                     p.message.clear();
                     p.location_missing = false;
                 }
-                p.target = scroll_target(p.offset, p.target, delta, p.extent, e.delta.precise());
+                let target = scroll_target(p.offset, p.target, delta, p.extent, e.delta.precise());
+                if target != p.offset {
+                    p.images.list_copy = None;
+                }
+                p.target = target;
                 p.following_wheel = true;
                 if e.delta.precise() {
                     p.offset = p.target;
