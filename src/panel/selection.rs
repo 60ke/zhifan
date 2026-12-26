@@ -174,7 +174,6 @@ impl Panel {
         let Some((mut undo, _timer)) = self.undo.take() else {
             return;
         };
-        let restored_id = undo.single_id();
         let identities = undo.identities();
         self.selection.mode = Mode::Saving;
         let model = self.model.clone();
@@ -186,10 +185,14 @@ impl Panel {
                 p.selection = Selection::default();
                 match result {
                     Ok(n) => {
-                        p.recent_restore = Some(identities);
-                        if let Some(id) = restored_id {
-                            p.reset_position(Some(super::Anchor::centered(id)));
+                        if let [(id, origin)] = identities.as_ref() {
+                            p.reset_position(Some(super::Anchor {
+                                id: *id,
+                                origin: Some(origin.as_str().into()),
+                                fraction: 0.5,
+                            }));
                         }
+                        p.recent_restore = Some(identities);
                         p.message = format!("已恢复 {n} 条 · 未共享");
                     }
                     Err(_) if undo.remaining().is_zero() => p.message = "撤销已超时".into(),

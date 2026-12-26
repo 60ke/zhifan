@@ -264,6 +264,13 @@ impl History {
     pub fn duplicate(&self, source: i64, body: &str, tags: &str) -> Result<i64> {
         self.copy_edit(&self.begin_edit(source)?, body, tags)
     }
+    pub fn clip_origin(&self, id: i64) -> Result<String> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT origin FROM archive_ids WHERE clip_id=?")?
+            .query_row([id], |r| r.get(0))?)
+    }
+
     pub fn same_clip(&self, id: i64, origin: &str) -> Result<bool> {
         Ok(self
             .0

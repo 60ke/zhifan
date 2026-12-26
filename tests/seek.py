@@ -95,7 +95,23 @@ def check(path):
     button(True)
     move(720, 170)
     with sqlite3.connect(path) as db:
-        db.execute("DELETE FROM clips WHERE body='card 9'")
+        db.executescript("""
+        DELETE FROM clips WHERE id=12;
+        INSERT INTO clips(id,body,created) VALUES(12,'replacement',2999999991);
+        """)
+    time.sleep(1.8)
+    key("Escape")
+    button(False)
+    key("Return")
+    key("Control_L", "c")
+    expect("card 9")
+    print("Replacement at the same position cannot inherit a cancelled scrub")
+    jump("9")
+    move(318)
+    button(True)
+    move(720, 170)
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM clips WHERE id=12")
     time.sleep(1.8)
     key("Escape")
     button(False)

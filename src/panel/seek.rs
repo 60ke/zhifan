@@ -3,7 +3,6 @@ use super::{Anchor, Panel};
 use gpui::*;
 use std::{cell::Cell, rc::Rc};
 
-#[derive(Clone, Copy)]
 struct Drag {
     bounds: Bounds<Pixels>,
     original: Option<Anchor>,
@@ -66,7 +65,7 @@ impl Panel {
     }
 
     fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some(drag) = self.seek.drag else {
+        let Some(drag) = &self.seek.drag else {
             return;
         };
         if let Some(i) = index(
@@ -92,16 +91,18 @@ impl Panel {
     }
 
     pub fn seek_key(&mut self, key: &str, cx: &mut Context<Self>) {
-        if let Some(drag) = self.seek.drag {
-            if key == "escape" {
-                self.seek.clear();
-                if let Some(Anchor { id, fraction }) = drag.original
-                    && let Some(i) = self.row_index(id)
+        if self.seek.dragging() {
+            if key == "escape"
+                && let Some(drag) = self.seek.drag.take()
+            {
+                if let Some(anchor) = drag.original
+                    && anchor.matches(&self.model.read(cx).db)
+                    && let Some(i) = self.row_index(anchor.id)
                 {
                     self.selected = i;
                     self.location_missing = drag.missing;
                     self.target =
-                        (self.card_center(i) - fraction * self.span).clamp(0., self.extent);
+                        (self.card_center(i) - anchor.fraction * self.span).clamp(0., self.extent);
                     self.offset = self.target;
                 } else {
                     self.location_missing = true;
@@ -252,7 +253,7 @@ impl Panel {
 
                     p.seek.drag = Some(Drag {
                         bounds: bounds.get(),
-                        original: p.ids.get(p.selected).map(|&id| p.anchor_for(id)),
+                        original: p.ids.get(p.selected).map(|&id| p.navigation_anchor(id, cx)),
                         missing: p.location_missing,
                     });
                     p.drag_to(e.position.x, cx);

@@ -110,15 +110,23 @@ enum Prompt {
 
 // Keep position relative to the viewport, independent of result indices
 // and the pixel sizes of the dock and history windows.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Anchor {
     id: i64,
+    origin: Option<Arc<str>>,
     fraction: f64,
 }
 
 impl Anchor {
-    fn centered(id: i64) -> Self {
-        Self { id, fraction: 0.5 }
+    fn centered(mut self) -> Self {
+        self.fraction = 0.5;
+        self
+    }
+
+    fn matches(&self, db: &History) -> bool {
+        self.origin
+            .as_deref()
+            .is_some_and(|key| db.same_clip(self.id, key).unwrap_or(false))
     }
 }
 
@@ -332,7 +340,7 @@ pub struct Panel {
     saved_results: Vec<(Search, Anchor)>,
     pending_location: Option<Anchor>,
     deferred_first: Option<Anchor>,
-    saved_id: Option<i64>,
+    saved_anchor: Option<Anchor>,
     recent_restore: Option<zhifan::search::Identities>,
     before_restore: Option<RestoreOrigin>,
     location_missing: bool,
@@ -552,7 +560,7 @@ impl Panel {
             saved_results: view.saved_results,
             pending_location: view.anchor,
             deferred_first: None,
-            saved_id: None,
+            saved_anchor: None,
             location_missing: view.missing,
             searching: None,
             selected: 0,
@@ -1070,13 +1078,31 @@ impl Panel {
     }
 
     fn anchor_for(&self, id: i64) -> Anchor {
-        if let Some(index) = self.row_index(id) {
-            let fraction = (self.card_center(index) - self.offset) / self.span;
-            if (0.0..1.0).contains(&fraction) {
-                return Anchor { id, fraction };
-            }
+        let fraction = self
+            .row_index(id)
+            .map(|index| (self.card_center(index) - self.offset) / self.span)
+            .filter(|v| (0.0..1.0).contains(v))
+            .unwrap_or(0.5);
+        Anchor {
+            id,
+            origin: self.card_origin(id).map(Arc::from),
+            fraction,
         }
-        Anchor::centered(id)
+    }
+
+    // Queued commands can run before the first dock frame has loaded any
+    // cards. Read just this key, never the bodies of the search results.
+    fn navigation_anchor(&self, id: i64, cx: &App) -> Anchor {
+        if let Some(saved) = &self.saved_anchor
+            && saved.id == id
+        {
+            return saved.clone();
+        }
+        let mut anchor = self.anchor_for(id);
+        if anchor.origin.is_none() {
+            anchor.origin = self.model.read(cx).db.clip_origin(id).ok().map(Arc::from);
+        }
+        anchor
     }
 
     fn reset_position(&mut self, anchor: Option<Anchor>) {
@@ -1084,7 +1110,7 @@ impl Panel {
         self.searching = None;
         self.deferred_first = None;
         self.pending_location = anchor;
-        self.saved_id = None;
+        self.saved_anchor = None;
         self.location_missing = false;
         self.ids.clear();
         self.cards.clear();
@@ -1100,22 +1126,23 @@ impl Panel {
         self.editing = None;
         // Don't let a second keypress copy a neighbour after the row disappears.
         self.location_missing = true;
-        self.saved_id = None;
+        self.saved_anchor = None;
         self.pending_location = None;
     }
 
-    fn follow_save(&mut self, id: i64) {
+    fn follow_save(&mut self, id: i64, cx: &App) {
         if self.criteria != Search::default() {
             // Only the fresh filtered query can tell if the write still matches.
-            self.reset_position(Some(self.anchor_for(id)));
-            self.saved_id = Some(id);
+            let anchor = self.navigation_anchor(id, cx);
+            self.reset_position(Some(anchor.clone()));
+            self.saved_anchor = Some(anchor);
             return;
         }
         // In the unfiltered list the committed row is immediately actionable.
         // Keep the viewport on in-place edits, even before SQLite refreshes.
         self.searching = None;
         self.pending_location = None;
-        self.saved_id = None;
+        self.saved_anchor = None;
         self.cards.remove(&id);
         let index = self.row_index(id).unwrap_or_else(|| {
             self.ids.insert(0, id);
@@ -1127,7 +1154,9 @@ impl Panel {
     }
 
     fn saved_outside_filter(&self) -> Option<i64> {
-        self.saved_id
+        self.saved_anchor
+            .as_ref()
+            .map(|a| a.id)
             .filter(|_| self.location_missing && self.criteria != Search::default())
     }
 
@@ -1143,18 +1172,18 @@ impl Panel {
     fn forget_location(&mut self) {
         self.deferred_first = None;
         self.recent_restore = None;
-        self.saved_id = None;
+        self.saved_anchor = None;
         self.saved_results.clear();
         self.pending_location = None;
         self.location_missing = false;
     }
 
-    fn remember_results(&mut self, id: i64) {
+    fn remember_results(&mut self, anchor: &Anchor) {
         if self.saved_results.len() == 32 {
             self.saved_results.remove(0);
         }
         self.saved_results
-            .push((self.criteria.clone(), self.anchor_for(id)));
+            .push((self.criteria.clone(), anchor.clone()));
     }
 
     fn reject_stale_menu(&mut self) {
@@ -1214,12 +1243,13 @@ impl Panel {
         };
         self.cancel_submit();
         self.stop_wheel();
+        let anchor = self.navigation_anchor(id, cx);
         if self.criteria != criteria {
-            self.remember_results(id);
+            self.remember_results(&anchor);
         }
         let view = HistoryView {
             criteria,
-            anchor: Some(Anchor::centered(id)),
+            anchor: Some(anchor.centered()),
             saved_results: std::mem::take(&mut self.saved_results),
             before_restore: self.before_restore.take(),
             missing: false,
@@ -1235,10 +1265,10 @@ impl Panel {
                 };
                 HistoryView {
                     criteria: origin.criteria,
-                    anchor: origin.anchor,
                     // An empty or invalid selection must stay unselected even
                     // if other records appeared while reviewing the restore.
                     missing: origin.anchor.is_none(),
+                    anchor: origin.anchor,
                     ..HistoryView::default()
                 }
             } else if let Some(rows) = self.recent_restore.take() {
@@ -1249,9 +1279,9 @@ impl Panel {
                     },
                     before_restore: Some(RestoreOrigin {
                         criteria: self.criteria.clone(),
-                        anchor: self
-                            .pending_location
-                            .or_else(|| self.active_clip().map(|id| self.anchor_for(id))),
+                        anchor: self.pending_location.clone().or_else(|| {
+                            self.active_clip().map(|id| self.navigation_anchor(id, cx))
+                        }),
                     }),
                     ..HistoryView::default()
                 }
@@ -1267,8 +1297,9 @@ impl Panel {
                     && (self.row_index(id).is_some()
                         || self.saved_outside_filter() == Some(id)) =>
             {
-                self.remember_results(id);
-                (Search::default(), Anchor::centered(id))
+                let anchor = self.navigation_anchor(id, cx);
+                self.remember_results(&anchor);
+                (Search::default(), anchor.centered())
             }
             ReturnResults => {
                 let Some(saved) = self.saved_results.pop() else {
@@ -1318,7 +1349,7 @@ impl Panel {
 
     fn start_search(&mut self, w: &Window, cx: &mut Context<Self>, interactive: bool) {
         if self.pending_location.is_none() && !self.location_missing {
-            self.saved_id = None;
+            self.saved_anchor = None;
         }
         if self.hidden {
             self.defer_refresh();
@@ -1410,11 +1441,15 @@ impl Panel {
                             }
                             same
                         });
-                        if let Some(Anchor { id, fraction }) = p.pending_location.take() {
-                            if let Some(index) =
-                                ids.iter().position(|&v| v == id).filter(|_| !replaced)
-                            {
-                                p.saved_id = None;
+                        if let Some(anchor) = p.pending_location.take() {
+                            let Anchor { id, fraction, .. } = anchor;
+                            if !anchor.matches(db) {
+                                p.saved_anchor = None;
+                                p.location_missing = true;
+                                p.preview = None;
+                                p.message = "原记录已删除或替换，请重新选择".into();
+                            } else if let Some(index) = ids.iter().position(|&v| v == id) {
+                                p.saved_anchor = None;
                                 if p.recent_restore
                                     .as_deref()
                                     .is_some_and(|rows| rows.len() == 1)
@@ -1813,7 +1848,7 @@ impl Panel {
                             match saved {
                                 Ok(copy) => {
                                     p.editing = None;
-                                    p.follow_save(copy);
+                                    p.follow_save(copy, cx);
                                     p.message = "已另存为新记录".into();
                                     p.model.update(cx, |_, cx| cx.notify());
                                 }
@@ -1837,7 +1872,7 @@ impl Panel {
                     (editor.original.id(), message)
                 };
                 self.editing = None;
-                self.follow_save(id);
+                self.follow_save(id, cx);
                 self.message = message.into();
             }
             Cleanup(value) => {
@@ -1913,7 +1948,7 @@ impl Panel {
                 let content =
                     read(cx).ok_or_else(|| anyhow::anyhow!("请先复制文本或完整的静态 PNG"))?;
                 let id = content.save(db)?;
-                self.follow_save(id);
+                self.follow_save(id, cx);
                 self.message = "已存到本地".into();
                 model.update(cx, |m, _| {
                     if m.recording.active() {
@@ -1931,8 +1966,10 @@ impl Panel {
                         anchor: if self.location_missing {
                             None
                         } else {
-                            self.pending_location.or_else(|| {
-                                self.ids.get(self.selected).copied().map(Anchor::centered)
+                            self.pending_location.clone().or_else(|| {
+                                self.ids
+                                    .get(self.selected)
+                                    .map(|&id| self.navigation_anchor(id, cx).centered())
                             })
                         },
                         saved_results: self.saved_results.clone(),
