@@ -190,6 +190,9 @@ impl Panel {
                     };
                     self.selected = index;
                 }
+                // Keep the range anchor and keyboard cursor together even if
+                // the user picks a row in the middle of a wheel animation.
+                self.stop_wheel();
                 self.selection.toggle(&self.ids, id, range)
             }
             All => {
@@ -378,7 +381,7 @@ impl Panel {
     }
     pub(super) fn select_key(&self, key: &str, shift: bool) -> Option<Command> {
         let action = match key {
-            "space" | "enter" => Action::Toggle(*self.ids.get(self.selected)?, shift),
+            "space" | "enter" => Action::Toggle(self.active_clip()?, shift),
             "t" => Action::Tags,
             "delete" | "backspace" => Action::AskDelete,
             "f" => Action::Apply(Change::Favorite(!shift)),

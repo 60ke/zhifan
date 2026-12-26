@@ -139,6 +139,7 @@ cargo run --locked
 
 - 列表聚焦时，Ctrl+A 或 ⌘A 全选当前搜索结果，再按一次清空选择。修改筛选条件会退出多选。全选后收到的新记录不会自动选中。
 - 多选时用方向键移动，空格切换选择，Shift+空格连续选择。按 T 整理标签，回车添加，或点击「移除标签」。只撤销实际修改了标签的条目的 MCP 共享。
+- 滚动中点选或按空格勾选记录，列表会停在当前画面。多选时即使新记录插入顶部，键盘焦点也会留在原记录上。焦点所在记录消失后，空格和回车不会勾选相邻记录，需先用方向键或鼠标重新选择。
 - F 收藏，Shift+F 取消收藏。批量操作仅提供撤销共享，新增共享仍需逐条授权。
 - Delete 打开[删除确认](design/runtime-delete-review.png)，必须点击确认按钮才执行。Esc 取消当前操作，再按一次退出多选。
 - 确认页列出收藏、图片、共享记录和关联暂存草稿的数量。类别可能重叠。手动选中的收藏也会删除，已被 MCP 客户端读取的副本无法收回。「确认永久删除」立即执行，不提供撤销。
@@ -458,6 +459,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 ZHIFAN_TEST_DISPLAY="$DISPLAY" cargo test --locked --bin zhifan replaced_clipboard_cancels_paste -- --ignored
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel_selection.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/midnight.py target/debug/zhifan

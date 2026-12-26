@@ -1292,6 +1292,7 @@ impl Panel {
                         {
                             let old = p.selected;
                             let follow_head = old == 0
+                                && p.selection.mode == Mode::Off
                                 && p.saved_results.is_none()
                                 && p.preview.is_none()
                                 && p.editing.is_none();
