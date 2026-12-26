@@ -1661,6 +1661,23 @@ impl Panel {
                     change(self, cx)?;
                 }
             }
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Set("native_shortcut", value) => {
+                let binding = zhifan_native::Binding::load(Some(value));
+                model.update(cx, |m, _| {
+                    let registration = m
+                        .shortcut
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("系统快捷键服务不可用"))?;
+                    registration
+                        .change(binding, || {
+                            m.db.set("native_shortcut", binding.value())
+                                .map_err(|e| e.to_string())
+                        })
+                        .map_err(anyhow::Error::msg)
+                })?;
+                self.disarm_paste();
+            }
             Set(key, value) => {
                 db.set(key, value)?;
                 if key == "theme" {

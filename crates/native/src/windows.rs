@@ -4,7 +4,6 @@ use windows_sys::Win32::{
     System::DataExchange::GetClipboardSequenceNumber,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-pub const SHORTCUT: &str = "Ctrl+Alt+V";
 pub const MOD: Modifiers = Modifiers::CONTROL;
 pub fn revision() -> Option<u32> {
     let seq = unsafe { GetClipboardSequenceNumber() };
@@ -46,7 +45,9 @@ impl Target {
             && unsafe { SetForegroundWindow(self.window) != 0 }
     }
     pub fn paste(self, seq: u32, valid: impl FnOnce() -> bool) -> bool {
-        let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V];
+        let keys = [
+            VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V, VK_B, VK_Z,
+        ];
         if keys
             .into_iter()
             .any(|k| unsafe { GetAsyncKeyState(k.into()) } < 0)

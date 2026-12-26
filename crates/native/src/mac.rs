@@ -8,7 +8,6 @@ use objc2_app_kit::{
     NSApplicationActivationOptions, NSPasteboard, NSRunningApplication, NSWorkspace,
 };
 pub const MOD: Modifiers = Modifiers::META;
-pub const SHORTCUT: &str = "⌥⌘V";
 pub fn revision() -> Option<isize> {
     Some(NSPasteboard::generalPasteboard().changeCount())
 }

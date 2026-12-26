@@ -57,7 +57,7 @@ impl EventEmitter<DayChanged> for Model {}
 struct Model {
     db_path: std::path::PathBuf,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    shortcut: bool,
+    shortcut: Option<zhifan_native::Registration>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     revision: Option<u64>,
     #[cfg(target_os = "linux")]
@@ -532,7 +532,7 @@ fn main() -> anyhow::Result<()> {
             Model {
                 db_path: path,
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
-                shortcut: false,
+                shortcut: None,
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 revision: None,
                 #[cfg(target_os = "linux")]
@@ -555,14 +555,27 @@ fn main() -> anyhow::Result<()> {
         });
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         match zhifan_native::install() {
-            Ok((registration, events)) => {
-                model.update(cx, |m, _| m.shortcut = true);
+            Ok((mut registration, events)) => {
+                model.update(cx, |m, _| {
+                    let binding =
+                        zhifan_native::Binding::load(m.db.setting("native_shortcut").as_deref());
+                    // Keep the manager available to retry even if the initial key is busy.
+                    let _ = registration.change(binding, || Ok(()));
+                    m.shortcut = Some(registration);
+                });
                 let model = model.clone();
                 cx.spawn(async move |cx| {
-                    let _registration = registration;
-                    while events.recv().await.is_ok() {
+                    while let Ok(id) = events.recv().await {
                         if cx
                             .update(|cx| {
+                                if !model
+                                    .read(cx)
+                                    .shortcut
+                                    .as_ref()
+                                    .is_some_and(|r| r.accepts(id))
+                                {
+                                    return;
+                                }
                                 if let Err(err) = open(model.clone(), Launch::Hotkey, None, cx) {
                                     eprintln!("快捷键唤醒失败 · {err}");
                                 }

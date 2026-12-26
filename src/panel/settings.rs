@@ -257,8 +257,14 @@ impl Panel {
             }
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if self.model.read(cx).shortcut {
-            return Some(("native_paste", zhifan_native::SHORTCUT));
+        if let Some(binding) = self
+            .model
+            .read(cx)
+            .shortcut
+            .as_ref()
+            .and_then(|r| r.active())
+        {
+            return Some(("native_paste", binding.label()));
         }
         None
     }
@@ -554,6 +560,29 @@ impl Panel {
                 if !ready {
                     return area.child(help(&format!(
                         "{binding} 注册失败。请改选其他组合，或解除占用后点原组合重试。"
+                    )));
+                }
+            }
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            if let Some(registration) = &m.shortcut {
+                use zhifan_native::Binding;
+                let active = registration.active();
+                area = area.child(
+                    row()
+                        .child(label("唤醒键"))
+                        .children(Binding::ALL.map(|key| {
+                            selected(
+                                key.label(),
+                                Set("native_shortcut", key.value()),
+                                active == Some(key),
+                            )
+                        })),
+                );
+                if active.is_none() {
+                    let key = Binding::load(db.setting("native_shortcut").as_deref());
+                    return area.child(help(&format!(
+                        "{} 注册失败。请改选其他组合，或解除占用后点原组合重试。",
+                        key.label()
                     )));
                 }
             }

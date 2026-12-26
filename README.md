@@ -260,10 +260,12 @@ Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向�
 
 ### Windows 与 macOS 开发版
 
-| 平台 | 快捷键 | 原生打包 |
+| 平台 | 默认唤醒键 | 原生打包 |
 | --- | --- | --- |
 | Windows x64 | Ctrl+Alt+V | 在 Visual Studio 的 x64 Developer PowerShell 中运行 `./packaging/windows.ps1`。需要 MSVC、Windows SDK 的 rc.exe 和 fxc.exe。输出为 target 下的 ZIP。 |
 | macOS | ⌥⌘V | 安装完整 Xcode 和 Metal 工具后运行 `./packaging/macos.sh`。输出当前架构的「知返.app」和 ZIP，只有本地临时签名，未公证。 |
+
+在「设置 → 记录与粘贴 → 唤醒键」中，Windows 可选 Ctrl+Alt+V、Ctrl+Alt+B、Ctrl+Alt+Z，macOS 可选 ⌥⌘V、⌥⌘B、⌥⌘Z。两种窗口都可以改键，保存后立即生效，下次启动沿用。启动时组合被占用，可以改选其他组合，或解除占用后点击原组合重试。改键时注册或保存失败，继续使用原组合。直接粘贴仍使用 Ctrl+V 或 ⌘V。
 
 开启记录后，每 500 毫秒检查系统剪贴板版本。内容没有变化时不会反复读取大图片。仅处理 GPUI 能识别的文本和 PNG，快速连续复制可能漏记。快捷键注册冲突时，主面板设置中会显示提示。快捷面板位于前台时，再按一次全局快捷键或按 Esc 可收起面板。关闭最后一个窗口会结束进程。
 
@@ -273,7 +275,7 @@ Windows、macOS 和 Sway 的直接粘贴从开始收起面板计时，超过 750
 
 已在 Linux 交叉编译 Windows GNU 调试版并检查图标资源。GPUI 的 Windows 调试版依赖构建目录里的着色器，分发时请在 Windows 上打 release 包。macOS 已对原生模块执行 Apple Silicon 目标的编译检查。两端都尚未在原生桌面实测，打包脚本也需在对应系统上验证。
 
-原生桌面验收可使用两个独立的记事本或文本编辑窗口，分别验证默认只复制、开启后仅粘贴到原窗口、再次按快捷键收起、快速重新唤醒取消待粘贴内容、Esc 取消、目标关闭、切换窗口、快捷键冲突和权限拒绝。请用无敏感信息的测试内容。
+原生桌面验收可使用两个独立的记事本或文本编辑窗口，分别验证默认只复制、开启后仅粘贴到原窗口、再次按快捷键收起、快速重新唤醒取消待粘贴内容、Esc 取消、目标关闭、切换窗口、快捷键冲突和权限拒绝。改键时，先在一个窗口选择 B，再在另一个窗口检查选中状态。重启后用 B 唤醒，确认 V 已释放。让其他程序占用 Z 后尝试切换，确认 B 仍能唤醒。解除占用后再试 Z，确认直接粘贴发送的是原系统粘贴命令。请用无敏感信息的测试内容。
 
 ### Linux 后台运行
 
@@ -417,7 +419,7 @@ X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启�
 ```sh
 cargo fmt --all --check
 cargo build --locked
-cargo test --locked
+cargo test --workspace --locked
 cargo clippy --locked --all-targets -- -D warnings
 python3 tests/cli.py target/debug/zhifan
 bash tests/deb-version.sh
