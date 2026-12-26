@@ -157,6 +157,7 @@ impl ListMove {
 }
 
 enum PendingView {
+    History,
     Locate,
     Preview,
     Body,
@@ -174,13 +175,14 @@ impl PendingView {
         }
     }
 
-    fn command(self, id: i64) -> Command {
-        match self {
-            Self::Locate => Locate(id),
-            Self::Preview => Preview(id),
-            Self::Body => Edit(id, false),
-            Self::Tags => Edit(id, true),
-        }
+    fn command(self, id: Option<i64>) -> Option<Command> {
+        Some(match self {
+            Self::History => ShowHistory,
+            Self::Locate => Locate(id?),
+            Self::Preview => Preview(id?),
+            Self::Body => Edit(id?, false),
+            Self::Tags => Edit(id?, true),
+        })
     }
 }
 
@@ -1169,22 +1171,24 @@ impl Panel {
                     && p.selection.mode == Mode::Off
                     && p.pending_location.is_none()
                     && !p.location_missing
-                    && !p.ids.is_empty()
                 {
                     let mut index = 0;
-                    if !task.moves.is_empty() && p.focus.is_focused(w) {
+                    if !p.ids.is_empty() && !task.moves.is_empty() && p.focus.is_focused(w) {
                         for movement in task.moves {
                             index = movement.apply(index, p.ids.len() - 1);
                         }
                         p.selected = index;
                         p.realign = true;
                     }
-                    let id = p.ids[index];
+                    let id = p.ids.get(index).copied();
                     if let Some(view) = task.view {
-                        if p.focus.is_focused(w) {
-                            p.trigger(view.command(id), w, cx);
+                        if p.focus.is_focused(w)
+                            && let Some(action) = view.command(id)
+                        {
+                            p.trigger(action, w, cx);
                         }
-                    } else if let Some((pressed, focus)) = task.submit
+                    } else if let Some(id) = id
+                        && let Some((pressed, focus)) = task.submit
                         && focus.is_focused(w)
                     {
                         if pressed.elapsed() < Duration::from_millis(500) {
@@ -1456,6 +1460,7 @@ impl Panel {
             ShowHistory | Settings => {
                 self.disarm_paste();
                 if a == ShowHistory {
+                    self.stop_wheel();
                     let view = HistoryView {
                         criteria: self.criteria.clone(),
                         anchor: if self.location_missing {
@@ -1649,6 +1654,18 @@ impl Panel {
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
         self.seek.clear();
+        // Resolve rapid navigation against the dock's page size and result IDs
+        // before transferring the selection. Never forward a pending copy.
+        if a == ShowHistory
+            && self.focus.is_focused(w)
+            && let Some(task) = &mut self.searching
+            && !task.moves.is_empty()
+        {
+            task.submit = None;
+            task.view = Some(PendingView::History);
+            self.disarm_paste();
+            return;
+        }
         self.cancel_submit();
         if self.selection.mode == Mode::Saving {
             return;
@@ -1902,7 +1919,13 @@ impl Render for Panel {
                     }
                     return;
                 }
-                if key != "enter" {
+                let history_key = key == "h"
+                    && mods.control
+                    && !mods.alt
+                    && !mods.shift
+                    && !p.history
+                    && p.selection.mode == Mode::Off;
+                if key != "enter" && !history_key {
                     p.cancel_submit();
                 }
                 if p.images.candidate.is_some() || p.images.checking.is_some() {
@@ -1992,6 +2015,12 @@ impl Render for Panel {
                     return;
                 }
                 if !p.focus.is_focused(w) || p.editing.is_some() {
+                    return;
+                }
+                if history_key && !e.is_held {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.trigger(ShowHistory, w, cx);
                     return;
                 }
                 if key == "f" && !mods.alt && p.selection.mode == Mode::Off {
@@ -2136,11 +2165,11 @@ impl Render for Panel {
                     && !mods.shift
                     && !e.is_held
                     && p.selection.mode == Mode::Off
-                    && (key == "," || (key == "h" && mods.control && !p.history))
+                    && key == ","
                 {
                     w.prevent_default();
                     cx.stop_propagation();
-                    p.trigger(if key == "," { Settings } else { ShowHistory }, w, cx);
+                    p.trigger(Settings, w, cx);
                     return;
                 }
                 if p.undo.is_some()
@@ -2575,6 +2604,7 @@ impl Render for Panel {
             }
             bar = bar
                 .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
+                .when(!self.history, |s| s.child(btn("全部历史", ShowHistory)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
             if *image {
                 use viewer::Zoom::*;

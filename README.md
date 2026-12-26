@@ -47,7 +47,7 @@ cargo run --locked
 
 ### 从卡片进入全部历史
 
-在快捷面板选中一张卡片，单击「全部历史」或在列表按 `Ctrl+H`。历史窗口沿用搜索词、日期、标签和收藏条件，按记录 ID 找到同一条，尽量将它放在列表中央。面板没有筛选时，历史窗口也会清除旧筛选。在面板按 `L` 查看某条记录的前后内容后，可切到历史窗口继续浏览，按 `Esc` 返回定位前的搜索结果。
+在快捷面板的列表、文本预览或图片预览中，单击「全部历史」或按 `Ctrl+H`。搜索后连续按方向键、翻页键再打开历史时，知返会先按面板的每页数量移动选择，再打开对应的记录。切换窗口不会复制或粘贴内容。历史窗口沿用搜索词、日期、标签和收藏条件，按记录 ID 找到同一条，尽量将它放在列表中央。面板没有筛选时，历史窗口也会清除旧筛选。在面板按 `L` 查看某条记录的前后内容后，可切到历史窗口继续浏览，按 `Esc` 返回定位前的搜索结果。
 
 如果历史窗口正在编辑、选择标签、批量整理、核对共享或显示设置，切换时会保留当前操作。通过托盘或 `--history` 打开已存在的历史窗口也保留其状态。进入历史管理会取消快捷面板本次直接粘贴的目标。需要粘贴到原应用时，请从原应用再次唤醒面板。
 
@@ -309,7 +309,7 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | F、Shift+F | 收藏、取消收藏，适用于列表、预览和批量选择 |
 | Ctrl+Shift+F | 在列表中切换全部与收藏，保留搜索条件 |
 | Ctrl+J | 在当前结果中按序号定位，按 I 切换为本地 ID |
-| Ctrl+H | 从快捷面板打开全部历史，保留筛选和选中记录 |
+| Ctrl+H | 从快捷面板列表或预览打开全部历史，保留筛选和选中记录 |
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
 | Ctrl+Tab、Ctrl+Shift+Tab | 在紧凑设置中切换外观、记录、数据、共享四个分页 |
@@ -390,6 +390,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_history.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/result_position.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/favorites.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
