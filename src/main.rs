@@ -13,7 +13,7 @@ mod tray;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
-mod x11_privacy;
+mod x11_capture;
 use gpui::*;
 use gpui_component::{Root, Theme, ThemeMode};
 use std::{sync::Arc, time::Duration};
@@ -39,7 +39,8 @@ fn read(cx: &App) -> Option<Content> {
     }
     item.into_entries().find_map(|entry| match entry {
         ClipboardEntry::Image(image)
-            if image.format == ImageFormat::Png && image.bytes.len() <= 8 * 1024 * 1024 =>
+            if image.format == ImageFormat::Png
+                && zhifan::validate_png_bounds(&image.bytes).is_ok() =>
         {
             Some(Content::Png(image))
         }
@@ -56,7 +57,7 @@ struct Model {
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Watch>,
     #[cfg(target_os = "linux")]
-    x11: Option<x11_privacy::Watch>,
+    x11: Option<x11_capture::Watch>,
     windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
     output: output::ImageWriter,
     db: History,
@@ -96,20 +97,23 @@ impl Model {
                 }
             }
         } else if self.recording {
-            self.x11 = Some(x11_privacy::Watch::start(cx));
+            match x11_capture::Watch::start(cx) {
+                Ok(watch) => self.x11 = Some(watch),
+                Err(e) => {
+                    self.recording = false;
+                    self.status = e.to_string();
+                }
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         if self.recording {
             self.last = read(cx);
         }
     }
-    fn poll(&mut self, _cx: &mut Context<Self>) {
+    #[cfg(not(target_os = "linux"))]
+    fn poll(&mut self, cx: &mut Context<Self>) {
         if !self.recording {
             return;
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(watch) = &self.x11 {
-            watch.check();
         }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
@@ -122,14 +126,14 @@ impl Model {
             {
                 return;
             }
-            let value = read(_cx);
+            let value = read(cx);
             if zhifan_native::revision() == Some(seq) {
                 self.revision = Some(seq as u64);
-                self.capture(value, _cx);
+                self.capture(value, cx);
             }
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        self.capture(read(_cx), _cx);
+        self.capture(read(cx), cx);
     }
     fn capture(&mut self, value: Option<Content>, cx: &mut Context<Self>) {
         if !self.recording || self.last == value {
@@ -144,6 +148,7 @@ impl Model {
                     #[cfg(target_os = "linux")]
                     {
                         self.wayland = None;
+                        self.x11 = None;
                     }
                 }
             }
@@ -306,33 +311,15 @@ fn main() -> anyhow::Result<()> {
     Application::new().run(move |cx| {
         gpui_component::init(cx);
         let model = cx.new(|cx| {
-            #[cfg(target_os = "linux")]
-            let events = desktop::clipboard_changes().ok();
-            #[cfg(target_os = "linux")]
-            let has_events = events.is_some();
-            #[cfg(not(target_os = "linux"))]
-            let has_events = false;
-            #[cfg(target_os = "linux")]
-            if let Some(changes) = events {
-                cx.spawn(async move |weak, cx| {
-                    while changes.recv().await.is_ok() {
-                        Timer::after(Duration::from_millis(12)).await;
-                        let _ = changes.try_recv();
-                        if weak.update(cx, |m: &mut Model, cx| m.poll(cx)).is_err() {
-                            return;
-                        }
-                    }
-                })
-                .detach();
-            }
-            // Some owners (e.g. Tk) change data without reclaiming CLIPBOARD.
-            // Recheck occasionally, especially sparingly for large PNG payloads.
+            // Linux monitors run only while recording. Database synchronization
+            // must still work while paused, independently of the clipboard owner.
             cx.spawn(async move |weak, cx| {
                 let mut delay = 500;
                 let mut version = None;
                 loop {
                     Timer::after(Duration::from_millis(delay)).await;
                     let Ok(next) = weak.update(cx, |m: &mut Model, cx| {
+                        #[cfg(not(target_os = "linux"))]
                         m.poll(cx);
                         if matches!(m.db.clear_expired_shares(), Ok(1..)) {
                             cx.notify();
@@ -342,10 +329,10 @@ fn main() -> anyhow::Result<()> {
                         {
                             cx.notify();
                         }
-                        match (&m.last, has_events) {
-                            (Some(Content::Png(_)), true) => 5000,
-                            (_, true) => 1000,
-                            _ => 500,
+                        if cfg!(target_os = "linux") || !m.recording {
+                            1000
+                        } else {
+                            500
                         }
                     }) else {
                         break;

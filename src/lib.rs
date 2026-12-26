@@ -48,6 +48,23 @@ fn normalize(tags: &str) -> String {
     unique.join(" ")
 }
 
+/// Check input bounds before allocating a decoded image or starting a write.
+pub fn validate_png_bounds(bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= 8 * 1024 * 1024
+            && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            && bytes.len() > 24,
+        "无效或过大的 PNG"
+    );
+    let width = u32::from_be_bytes(bytes[16..20].try_into()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into()?);
+    ensure!(
+        width > 0 && height > 0 && width.saturating_mul(height) <= 12_000_000,
+        "图片尺寸超限"
+    );
+    Ok(())
+}
+
 impl History {
     pub fn open(db: Connection) -> Result<Self> {
         db.execute_batch(
@@ -124,18 +141,7 @@ impl History {
         Ok(id)
     }
     fn attach_png(&self, id: i64, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            bytes.len() <= 8 * 1024 * 1024
-                && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                && bytes.len() > 24,
-            "无效或过大的 PNG"
-        );
-        let width = u32::from_be_bytes(bytes[16..20].try_into()?);
-        let height = u32::from_be_bytes(bytes[20..24].try_into()?);
-        ensure!(
-            width > 0 && height > 0 && width.saturating_mul(height) <= 12_000_000,
-            "图片尺寸超限"
-        );
+        validate_png_bounds(bytes)?;
         self.0
             .execute("INSERT INTO images VALUES(?,?)", params![id, bytes])?;
         Ok(())
@@ -267,6 +273,22 @@ mod tests {
     fn store() -> History {
         History::open(Connection::open_in_memory().unwrap()).unwrap()
     }
+    #[test]
+    fn png_dimensions_are_bounded_before_capture() {
+        let mut bytes = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"))[..33].to_vec();
+        assert!(validate_png_bounds(&bytes[..24]).is_err());
+        for (w, h, allowed) in [
+            (4000u32, 3000u32, true),
+            (4001, 3000, false),
+            (0, 128, false),
+            (u32::MAX, 2, false),
+        ] {
+            bytes[16..20].copy_from_slice(&w.to_be_bytes());
+            bytes[20..24].copy_from_slice(&h.to_be_bytes());
+            assert_eq!(validate_png_bounds(&bytes).is_ok(), allowed);
+        }
+    }
+
     #[test]
     fn png_roundtrip() {
         let h = store();

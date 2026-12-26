@@ -243,33 +243,3 @@ impl Desktop {
         result
     }
 }
-
-/// Subscribe only to CLIPBOARD, never the primary selection. No payload travels
-/// through this channel. The foreground reads the latest value if recording is on.
-pub fn clipboard_changes() -> Result<async_channel::Receiver<()>> {
-    use x11rb::protocol::xfixes;
-    ensure!(std::env::var_os("WAYLAND_DISPLAY").is_none(), "非 X11 会话");
-    let (conn, screen) = x11rb::connect(None)?;
-    let root = conn.setup().roots[screen].root;
-    xfixes::query_version(&conn, 5, 0)?.reply()?;
-    let atom = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
-    xfixes::select_selection_input(
-        &conn,
-        root,
-        atom,
-        xfixes::SelectionEventMask::SET_SELECTION_OWNER,
-    )?
-    .check()?;
-    let (tx, rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
-        while let Ok(event) = conn.wait_for_event() {
-            if matches!(event, Event::XfixesSelectionNotify(_))
-                && tx.try_send(()).is_err()
-                && tx.is_closed()
-            {
-                break;
-            }
-        }
-    });
-    Ok(rx)
-}

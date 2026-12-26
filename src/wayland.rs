@@ -177,7 +177,7 @@ pub fn verify(expected: &Content) -> Result<()> {
 fn choose(types: &[String]) -> Option<&'static str> {
     if types.len() >= 128
         || types.iter().any(|v| {
-            super::x11_privacy::PRIVATE_TARGETS
+            super::x11_capture::PRIVATE_TARGETS
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(v))
         })
@@ -211,7 +211,7 @@ fn receive(mut stream: UnixStream, mime: &str) -> Result<Content> {
         bytes.extend_from_slice(&buf[..n]);
     }
     if image {
-        ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "无效 PNG");
+        zhifan::validate_png_bounds(&bytes)?;
         Ok(Content::Png(Image::from_bytes(ImageFormat::Png, bytes)))
     } else {
         let text = String::from_utf8(bytes)?;
