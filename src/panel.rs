@@ -112,6 +112,7 @@ struct Editor {
     prompt: Option<Prompt>,
     protected: bool,
     pending: Option<Task<()>>,
+    saving_image: Option<Task<()>>,
     _changes: [Subscription; 2],
     status: String,
 }
@@ -682,6 +683,7 @@ impl Panel {
     pub fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
         self.picker = None;
         if let Some(editor) = &mut self.editing {
+            editor.saving_image = None;
             if editor.dirty(cx) {
                 editor.prompt = Some(Prompt::Discard);
                 self.message.clear();
@@ -1516,6 +1518,43 @@ impl Panel {
                 editor.prompt = None;
                 let body = editor.body.read(cx).value();
                 let tags = editor.tags.read(cx).value();
+                if new && editor.original.image {
+                    let id = editor.original.id();
+                    let path = model.read(cx).db_path.clone();
+                    editor.saving_image = Some(cx.spawn(async move |weak, cx| {
+                        let result = cx
+                            .background_spawn(async move {
+                                let bytes = History::reader(&path)?.png(id)?;
+                                zhifan::CheckedPng::new(bytes)
+                            })
+                            .await;
+                        let _ = weak.update(cx, |p, cx| {
+                            let Some(editor) = &mut p.editing else {
+                                return;
+                            };
+                            editor.saving_image = None;
+                            let saved = result.and_then(|image| {
+                                p.model.read(cx).db.copy_checked_edit(
+                                    &editor.original,
+                                    &body,
+                                    &tags,
+                                    Some(&image),
+                                )
+                            });
+                            match saved {
+                                Ok(copy) => {
+                                    p.editing = None;
+                                    p.follow_save(copy);
+                                    p.message = "已另存为新记录".into();
+                                    p.model.update(cx, |_, cx| cx.notify());
+                                }
+                                Err(err) => p.message = format!("未另存 · {err}"),
+                            }
+                            cx.notify();
+                        });
+                    }));
+                    return Ok(());
+                }
                 let (id, message) = if new {
                     (
                         db.copy_edit(&editor.original, &body, &tags)?,
@@ -1768,6 +1807,10 @@ impl Panel {
         let Some(editor) = &mut self.editing else {
             return;
         };
+        if editor.saving_image.take().is_some() {
+            self.message = "内容已变化，请重新另存".into();
+            cx.notify();
+        }
         if matches!(editor.prompt, Some(Prompt::Delete(_))) {
             editor.prompt = None;
             cx.notify();
@@ -1790,6 +1833,12 @@ impl Panel {
         cx.notify();
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editing {
+            if a == Save(true) && editor.saving_image.is_some() {
+                return;
+            }
+            editor.saving_image = None;
+        }
         self.seek.clear();
         self.type_menu = None;
         // Resolve rapid navigation against the source window's page size and result IDs
@@ -1899,6 +1948,7 @@ impl Panel {
             self.editing = Some(Editor {
                 protected,
                 pending: None,
+                saving_image: None,
                 _changes: changes,
                 status: if protected {
                     "已恢复草稿 · 后续修改将在本机明文暂存 24 小时".into()
@@ -2917,7 +2967,9 @@ impl Render for Panel {
                                 } else {
                                     accent
                                 }))
-                                .child(if !self.message.is_empty() {
+                                .child(if editor.saving_image.is_some() {
+                                    "正在校验原图…".into()
+                                } else if !self.message.is_empty() {
                                     self.message.clone()
                                 } else if let Some(Prompt::Delete(review)) = &editor.prompt {
                                     format!(

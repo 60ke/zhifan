@@ -98,6 +98,7 @@ cargo run --locked
 在快捷面板或「全部历史」中选中记录，按 E 编辑正文，按 T 编辑标签。图片可改说明。每次打开编辑器都有独立的撤销记录。
 
 - 按 Ctrl+S 保存，Ctrl+Shift+S 另存为新记录。macOS 也可用 ⌘。另存的记录默认不共享。直接保存未改动的内容会保留已有的 MCP 授权。
+- 图片另存会在后台校验原图，写入时再次核对记录标识和图片字节。图片损坏、超过 8 MiB 或校验期间原图被替换时，不会生成副本，说明与标签留在编辑器中。修复原图后可再次另存。校验中继续输入会取消本次另存。
 - 保存后选中修改过的记录，另存后选中新副本。没有筛选条件时可以立即继续编辑。当前筛选不包含保存的记录时，列表保留原条件，回车不会复制相邻记录。点击[「查看已保存」](design/runtime-saved-location.png)或在列表中按 L，可以在完整历史中找到刚保存的内容。按 Esc 返回原筛选。手动保存当前剪贴板也支持这样的定位。
 - 有未保存的修改时，点取消、按 Esc、请求关闭窗口或通过托盘退出都会先提示。再按 Esc 继续编辑，点击「放弃修改」才会丢弃草稿。处理完草稿后需再次关闭或退出。默认草稿仅保存在内存中。
 - 一边修改正文、另一边修改标签，保存时自动合并。两个窗口都只新增标签时，保留先保存的顺序，再追加另一边独有的标签。相同拼写只保留一次，大小写不同视为不同标签。
@@ -463,6 +464,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py 
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/image_save.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit_location.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
 # 在另一个全新的 3200×1080 Xvfb 会话中，使用 xrandr 创建两个逻辑显示器
