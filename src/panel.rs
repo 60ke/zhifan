@@ -27,7 +27,7 @@ enum Command {
     Pick(picker::Action),
     Home,
     Starred,
-    ShowHistory,
+    SwitchWindow,
     Settings,
     Section(settings::Tab),
     SaveClipboard,
@@ -85,7 +85,7 @@ impl Anchor {
     }
 }
 
-// A dock request is distinct from reopening the existing history via tray or IPC.
+// Explicit switches carry the source view. Tray and IPC launches keep the destination view.
 #[derive(Clone, Default)]
 pub(crate) struct HistoryView {
     criteria: Search,
@@ -157,7 +157,7 @@ impl ListMove {
 }
 
 enum PendingView {
-    History,
+    OtherWindow,
     Locate,
     Preview,
     Body,
@@ -177,7 +177,7 @@ impl PendingView {
 
     fn command(self, id: Option<i64>) -> Option<Command> {
         Some(match self {
-            Self::History => ShowHistory,
+            Self::OtherWindow => SwitchWindow,
             Self::Locate => Locate(id?),
             Self::Preview => Preview(id?),
             Self::Body => Edit(id?, false),
@@ -649,8 +649,7 @@ impl Panel {
         {
             self.sway_target = None;
         }
-        if self.history
-            && let Some(view) = view
+        if let Some(view) = view
             && self.picker.is_none()
             && self.editing.is_none()
             && self.review.is_none()
@@ -1457,9 +1456,9 @@ impl Panel {
                 });
             }
             Record(action) => model.update(cx, |m, cx| m.set_recording(action, cx)),
-            ShowHistory | Settings => {
+            SwitchWindow | Settings => {
                 self.disarm_paste();
-                if a == ShowHistory {
+                if a == SwitchWindow {
                     self.stop_wheel();
                     let view = HistoryView {
                         criteria: self.criteria.clone(),
@@ -1474,7 +1473,12 @@ impl Panel {
                         before_restore: self.before_restore.clone(),
                         missing: self.location_missing,
                     };
-                    open(model, Launch::History, Some(view), cx)?;
+                    let destination = if self.history {
+                        Launch::Panel
+                    } else {
+                        Launch::History
+                    };
+                    open(model, destination, Some(view), cx)?;
                     return Ok(());
                 }
                 self.navigation = settings::Navigation::default();
@@ -1654,15 +1658,15 @@ impl Panel {
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
         self.seek.clear();
-        // Resolve rapid navigation against the dock's page size and result IDs
+        // Resolve rapid navigation against the source window's page size and result IDs
         // before transferring the selection. Never forward a pending copy.
-        if a == ShowHistory
+        if a == SwitchWindow
             && self.focus.is_focused(w)
             && let Some(task) = &mut self.searching
             && !task.moves.is_empty()
         {
             task.submit = None;
-            task.view = Some(PendingView::History);
+            task.view = Some(PendingView::OtherWindow);
             self.disarm_paste();
             return;
         }
@@ -1919,13 +1923,12 @@ impl Render for Panel {
                     }
                     return;
                 }
-                let history_key = key == "h"
+                let switch_key = key == "h"
                     && mods.control
                     && !mods.alt
                     && !mods.shift
-                    && !p.history
                     && p.selection.mode == Mode::Off;
-                if key != "enter" && !history_key {
+                if key != "enter" && !switch_key {
                     p.cancel_submit();
                 }
                 if p.images.candidate.is_some() || p.images.checking.is_some() {
@@ -2017,10 +2020,10 @@ impl Render for Panel {
                 if !p.focus.is_focused(w) || p.editing.is_some() {
                     return;
                 }
-                if history_key && !e.is_held {
+                if switch_key && !e.is_held {
                     w.prevent_default();
                     cx.stop_propagation();
-                    p.trigger(ShowHistory, w, cx);
+                    p.trigger(SwitchWindow, w, cx);
                     return;
                 }
                 if key == "f" && !mods.alt && p.selection.mode == Mode::Off {
@@ -2604,7 +2607,7 @@ impl Render for Panel {
             }
             bar = bar
                 .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
-                .when(!self.history, |s| s.child(btn("全部历史", ShowHistory)))
+                .when(!self.history, |s| s.child(btn("全部历史", SwitchWindow)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
             if *image {
                 use viewer::Zoom::*;
@@ -2641,6 +2644,9 @@ impl Render for Panel {
                         )
                         .child(btn("下一处", Read(Action::Next)));
                 }
+            }
+            if self.history {
+                bar = bar.child(btn("快捷面板", SwitchWindow));
             }
             if !msg.is_empty() {
                 bar = bar.child(msg.to_owned());
@@ -2891,6 +2897,13 @@ impl Render for Panel {
             .child(btn("↤", Jump(0)))
             .child(self.track(164., accent, muted, cx))
             .child(counter());
+        let types = [
+            (if narrow { "不限" } else { "所有类型" }, Kind::All),
+            ("文本", Kind::Text),
+            ("图片", Kind::Images),
+            ("有标签", Kind::Tagged),
+            ("已共享", Kind::Shared),
+        ];
         let search = line()
             .flex_1()
             .when(!compact, |s| s.max_w(px(410.)))
@@ -2899,6 +2912,18 @@ impl Render for Panel {
             .border_1()
             .border_color(rgba(edge))
             .px_3()
+            .when_some(
+                types
+                    .iter()
+                    .find(|(_, kind)| !self.history && *kind != Kind::All && *kind == self.filter),
+                |s, (label, _)| {
+                    s.child(
+                        control(&format!("{label} ×"), Filter(Kind::All))
+                            .text_color(rgb(accent))
+                            .px_1(),
+                    )
+                },
+            )
             .child(
                 if self.seek.dragging()
                     && let Some(card) = self
@@ -2938,7 +2963,7 @@ impl Render for Panel {
                 return line()
                     .child(control("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
                     .when(!self.history && !compact, |s| {
-                        s.child(control(history_label, ShowHistory))
+                        s.child(control(history_label, SwitchWindow))
                     });
             }
             line()
@@ -2951,7 +2976,7 @@ impl Render for Panel {
                         .when(self.starred, |s| s.bg(rgb(card)).text_color(rgb(accent))),
                 )
                 .when(!self.history, |s| {
-                    s.child(control(history_label, ShowHistory))
+                    s.child(control(history_label, SwitchWindow))
                 })
         };
         let actions = line()
@@ -3106,28 +3131,21 @@ impl Render for Panel {
                 line()
                     .when(!extra_undo_row, |s| s.children(undo_button()))
                     .child(control("多选", Manage(Bulk::Start)).text_color(rgb(accent)))
-                    .children(
-                        [
-                            (if narrow { "不限" } else { "所有类型" }, Kind::All),
-                            ("文本", Kind::Text),
-                            ("图片", Kind::Images),
-                            ("有标签", Kind::Tagged),
-                            ("已共享", Kind::Shared),
-                        ]
-                        .into_iter()
-                        .map(|(name, kind)| {
-                            control(name, Filter(kind)).when(kind == self.filter, |s| {
-                                s.bg(rgb(card)).text_color(rgb(accent))
-                            })
-                        }),
-                    )
+                    .children(types.into_iter().map(|(name, kind)| {
+                        control(name, Filter(kind)).when(kind == self.filter, |s| {
+                            s.bg(rgb(card)).text_color(rgb(accent))
+                        })
+                    }))
                     .child(
                         control(
                             if narrow { "标签库" } else { "浏览标签" },
                             Pick(picker::Action::Open),
                         )
                         .text_color(rgb(accent)),
-                    ),
+                    )
+                    .when(width >= 640., |s| {
+                        s.child(control("快捷面板", SwitchWindow))
+                    }),
             );
         }
         if total == 0 {
