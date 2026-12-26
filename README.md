@@ -67,9 +67,18 @@ cargo run --locked
 在快捷面板或「全部历史」中选中记录，按 E 编辑正文，按 T 编辑标签。图片可改说明。每次打开编辑器都有独立的撤销记录。
 
 - 按 Ctrl+S 保存，Ctrl+Shift+S 另存为新记录。macOS 也可用 ⌘。另存的记录默认不共享。直接保存未改动的内容会保留已有的 MCP 授权。
-- 有未保存的修改时，点取消、按 Esc、请求关闭窗口或通过托盘退出都会先提示。再按 Esc 继续编辑，点击「放弃修改」才会丢弃草稿。处理完草稿后需再次关闭或退出。草稿只保存在内存中，强制结束进程或断电时无法恢复。
+- 有未保存的修改时，点取消、按 Esc、请求关闭窗口或通过托盘退出都会先提示。再按 Esc 继续编辑，点击「放弃修改」才会丢弃草稿。处理完草稿后需再次关闭或退出。默认草稿仅保存在内存中。
 - 一边修改正文、另一边修改标签，保存时自动合并。两边把同一字段改成不同内容时，知返会保留当前草稿，可另存后再整理。原记录在别处被删除时，文本仍可另存，图片需要原图仍在。
 - 编辑器中永久删除前会重新核对记录。若其他窗口已更改内容、收藏或共享状态，请重新打开记录核对后再删除。
+
+#### 异常退出后的恢复
+
+编辑时点击「草稿保护」并确认，仅为这次编辑开启。快捷面板和全部历史各有一个暂存位置。若已有待恢复的草稿，先在对应窗口处理它，避免覆盖。
+
+- 启用后立即暂存当前修改。后续输入停顿 450 毫秒后更新。请以编辑器中的暂存状态为准，进程突然结束时，尚未写入的输入可能丢失。
+- 重启后在原窗口点「恢复草稿」或在列表按 R，核对后保存或另存。不会自动改写原记录。恢复后的编辑会继续暂存。
+- 原始文本、修改内容和标签明文写入本机 SQLite 的独立表。草稿不进入历史搜索、JSON 导出或 MCP 查询。已共享的原记录仍按原授权可读。图片只暂存说明和标签，删除原记录会一起删除恢复副本。
+- 最后一次暂存后 24 小时内可恢复。到期即停止提供恢复，应用启动时及运行期间每小时清理一次。保存、另存、放弃修改、撤销回原内容或点击「停止并清除暂存」会清除对应副本。停止暂存后仍能继续编辑。
 
 ### 批量整理
 
@@ -182,6 +191,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py t
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
 # 在独立无头 Sway 会话中
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/wayland.py target/debug/zhifan
 ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/manual.py target/debug/zhifan

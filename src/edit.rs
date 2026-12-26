@@ -3,10 +3,12 @@ use super::{History, normalize};
 use anyhow::{Result, ensure};
 use rusqlite::{Transaction, TransactionBehavior};
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
-    id: i64,
-    origin: String,
+    pub(crate) id: i64,
+    pub(crate) origin: String,
+    #[serde(skip)]
+    pub(crate) revision: Option<String>,
     pub body: String,
     pub tags: String,
     pub image: bool,
@@ -37,6 +39,7 @@ impl History {
                     Ok(Snapshot {
                         id,
                         origin: r.get(0)?,
+                        revision: None,
                         body: r.get(1)?,
                         tags: r.get(2)?,
                         image: r.get(3)?,
@@ -68,30 +71,30 @@ impl History {
         if body != now.body || tags != now.tags {
             self.save(Some(old.id), body, tags)?;
         }
+        self.forget_draft(old)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn copy_edit(&self, old: &Snapshot, body: &str, tags: &str) -> Result<i64> {
-        if !old.image {
-            return self.save(None, body, tags);
-        }
         // An image draft holds the caption, never the original PNG.
         let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
         let id = self.save(None, body, tags)?;
-        ensure!(tx.execute(
+        if old.image {
+            ensure!(tx.execute(
             "INSERT INTO images SELECT ?,png FROM images JOIN archive_ids ON clip_id=id WHERE id=? AND origin=?",
             rusqlite::params![id,old.id,old.origin])?==1,"原图已删除或替换，无法另存图片");
+        }
+        self.forget_draft(old)?;
         tx.commit()?;
         Ok(id)
     }
 
     pub fn delete_snapshot(&self, old: &Snapshot) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
-        ensure!(
-            *old == self.begin_edit(old.id)?,
-            "记录已变化，请重新打开后确认删除"
-        );
+        let mut current = self.begin_edit(old.id)?;
+        current.revision = old.revision.clone();
+        ensure!(*old == current, "记录已变化，请重新打开后确认删除");
         self.delete_row(old.id)?;
         tx.commit()?;
         Ok(())

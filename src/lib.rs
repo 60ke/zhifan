@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod batch;
 pub mod edit;
+mod recovery;
 pub mod search;
 pub mod sharing;
 use anyhow::{Context, Result, ensure};
@@ -88,6 +89,7 @@ impl History {
         CREATE INDEX IF NOT EXISTS clips_created ON clips(created,id);",
         )?;
         sharing::migrate(&db)?;
+        recovery::migrate(&db)?;
         Ok(Self(db))
     }
     pub fn data_version(&self) -> Result<i64> {

@@ -30,6 +30,8 @@ enum Command {
     Favorite(i64),
     Edit(i64, bool),
     Save(bool),
+    Recover,
+    Protect,
     Remove,
     Discard,
     Share(i64, bool),
@@ -49,6 +51,7 @@ enum Command {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Prompt {
+    Protect,
     Discard,
     Delete,
 }
@@ -58,9 +61,25 @@ struct Editor {
     body: Entity<InputState>,
     tags: Entity<InputState>,
     prompt: Option<Prompt>,
+    protected: bool,
+    pending: Option<Task<()>>,
+    _changes: [Subscription; 2],
+    status: String,
 }
 
 impl Editor {
+    fn checkpoint(&mut self, db: &History, history: bool, cx: &App) {
+        self.status = match db.checkpoint(
+            history,
+            &mut self.original,
+            &self.body.read(cx).value(),
+            &self.tags.read(cx).value(),
+        ) {
+            Ok(()) if self.dirty(cx) => "已在本机明文暂存 · 24 小时内可恢复".into(),
+            Ok(()) => "草稿保护已开启 · 内容未修改".into(),
+            Err(e) => format!("暂存失败 · {e}"),
+        };
+    }
     fn dirty(&self, cx: &App) -> bool {
         self.body.read(cx).value().as_ref() != self.original.body.as_str()
             || self.tags.read(cx).value().as_ref() != self.original.tags.as_str()
@@ -84,6 +103,7 @@ pub struct Panel {
     search: Entity<InputState>,
     tags: Entity<InputState>,
     editing: Option<Editor>,
+    recoverable: [bool; 2],
     archiving: bool,
     pending: Option<&'static str>,
     images: pictures::Pictures,
@@ -246,6 +266,7 @@ impl Panel {
             search,
             tags,
             editing: None,
+            recoverable: [false; 2],
             pending: None,
             archiving: false,
             images: Default::default(),
@@ -410,11 +431,15 @@ impl Panel {
     }
 
     pub fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(editor) = &mut self.editing
-            && editor.dirty(cx)
-        {
-            editor.prompt = Some(Prompt::Discard);
-            self.message.clear();
+        if let Some(editor) = &mut self.editing {
+            if editor.dirty(cx) {
+                editor.prompt = Some(Prompt::Discard);
+                self.message.clear();
+            } else if let Err(e) = self.model.read(cx).db.forget_draft(&editor.original) {
+                self.message = format!("清除暂存失败 · {e}");
+            } else {
+                return true;
+            }
             cx.notify();
             return false;
         }
@@ -428,14 +453,17 @@ impl Panel {
             let windows = model.read(cx).windows.clone();
             for (window, weak) in windows.into_iter().flatten() {
                 if let Some(panel) = weak.upgrade()
-                    && panel.read(cx).editing.as_ref().is_some_and(|e| e.dirty(cx))
-                {
-                    let _ = window.update(cx, |_, w, cx| {
+                    && panel.read(cx).editing.is_some()
+                    && let Ok(false) = window.update(cx, |_, w, cx| {
                         panel.update(cx, |p, cx| {
+                            if p.can_close(cx) {
+                                return true;
+                            }
                             p.present("", w, cx);
-                            p.can_close(cx);
+                            false
                         })
-                    });
+                    })
+                {
                     return;
                 }
             }
@@ -682,6 +710,10 @@ impl Panel {
             self.defer_refresh();
             return;
         }
+        if self.editing.is_none() {
+            self.recoverable =
+                [false, true].map(|slot| self.model.read(cx).db.has_draft(slot).unwrap_or(false));
+        }
         let criteria = Search {
             text: self.search.read(cx).value().trim().to_string(),
             favorites: self.starred,
@@ -833,13 +865,36 @@ impl Panel {
                 }
                 .into();
             }
+            Protect => {
+                let Some(editor) = &mut self.editing else {
+                    return Ok(());
+                };
+                if editor.protected {
+                    db.forget_draft(&editor.original)?;
+                    editor.protected = false;
+                    editor.pending = None;
+                    editor.status.clear();
+                    self.message = "已停止暂存并清除本份恢复副本".into();
+                } else if editor.prompt == Some(Prompt::Protect) {
+                    editor.prompt = None;
+                    editor.protected = true;
+                    editor.checkpoint(db, self.history, cx);
+                } else {
+                    anyhow::ensure!(
+                        !db.has_draft(self.history)?,
+                        "本窗口已有草稿，请先处理「恢复草稿」"
+                    );
+                    editor.prompt = Some(Prompt::Protect);
+                }
+                return Ok(());
+            }
             Discard => {
-                if self
-                    .editing
-                    .as_ref()
-                    .is_some_and(|e| e.prompt == Some(Prompt::Discard))
+                if let Some(e) = &self.editing
+                    && e.prompt == Some(Prompt::Discard)
                 {
+                    db.forget_draft(&e.original)?;
                     self.editing = None;
+                    model.update(cx, |_, cx| cx.notify());
                 }
                 return Ok(());
             }
@@ -957,6 +1012,7 @@ impl Panel {
                         editor.prompt = Some(Prompt::Discard);
                         return Ok(());
                     }
+                    db.forget_draft(&editor.original)?;
                 }
                 self.review = None;
                 self.preview = None;
@@ -985,7 +1041,8 @@ impl Panel {
                 }
                 return Ok(());
             }
-            Locate(_) | ReturnResults | Manage(_) | Edit(..) | Close | Quit | Archive(_) => {
+            Locate(_) | ReturnResults | Manage(_) | Edit(..) | Recover | Close | Quit
+            | Archive(_) => {
                 unreachable!()
             }
         }
@@ -1042,6 +1099,27 @@ impl Panel {
         })
         .detach();
     }
+    fn schedule_checkpoint(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editing else {
+            return;
+        };
+        if !editor.protected {
+            return;
+        }
+        editor.status = "等待暂存…".into();
+        editor.pending = Some(cx.spawn(async move |weak, cx| {
+            Timer::after(Duration::from_millis(450)).await;
+            let _ = weak.update(cx, |p, cx| {
+                if let Some(e) = &mut p.editing
+                    && e.protected
+                {
+                    e.checkpoint(&p.model.read(cx).db, p.history, cx);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
         if self.selection.mode == Mode::Saving {
             return;
@@ -1064,37 +1142,63 @@ impl Panel {
             self.navigate(a, w, cx);
         } else if let Command::Archive(import) = a {
             self.choose_archive(import, cx)
-        } else if let Command::Edit(id, tag) = a {
-            let original = match self.model.read(cx).db.begin_edit(id) {
-                Ok(original) => original,
+        } else if matches!(a, Edit(..) | Recover) {
+            let db = &self.model.read(cx).db;
+            let result = if let Edit(id, _) = a {
+                db.begin_edit(id).map(|old| {
+                    let body = old.body.clone();
+                    let tags = old.tags.clone();
+                    (old, body, tags)
+                })
+            } else {
+                db.load_draft(self.history)
+            };
+            let (original, text, labels) = match result {
+                Ok(v) => v,
                 Err(e) => {
                     self.message = e.to_string();
                     cx.notify();
                     return;
                 }
             };
+            let protected = matches!(a, Recover);
             // Separate entities keep undo/redo local to this draft.
             let body = cx.new(|cx| {
                 InputState::new(w, cx)
                     .multi_line(true)
                     .rows(4)
-                    .default_value(original.body.clone())
+                    .default_value(text)
             });
             let tags = cx.new(|cx| {
                 InputState::new(w, cx)
                     .placeholder("添加标签，用空格分隔")
-                    .default_value(original.tags.clone())
+                    .default_value(labels.clone())
             });
-            if tag {
+            if matches!(a, Edit(_, true)) {
                 tags.update(cx, |s, cx| {
-                    s.set_value(original.tags.clone(), w, cx);
+                    s.set_value(labels, w, cx);
                     s.focus(w, cx)
                 });
             } else {
                 body.update(cx, |s, cx| s.focus(w, cx));
             }
             self.preview = None;
+            let changes = [&body, &tags].map(|input| {
+                cx.subscribe(input, |p, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        p.schedule_checkpoint(cx)
+                    }
+                })
+            });
             self.editing = Some(Editor {
+                protected,
+                pending: None,
+                _changes: changes,
+                status: if protected {
+                    "已恢复草稿 · 后续修改将在本机明文暂存 24 小时".into()
+                } else {
+                    String::new()
+                },
                 original,
                 body,
                 tags,
@@ -1115,7 +1219,7 @@ impl Panel {
             if !self.act(a, w, cx) {
                 return;
             }
-            if matches!(a, Back)
+            if matches!(a, Back | Protect)
                 && let Some(editor) = &self.editing
                 && editor.prompt.is_none()
             {
@@ -1299,6 +1403,13 @@ impl Render for Panel {
                     w.prevent_default();
                     cx.stop_propagation();
                     p.trigger(SaveClipboard, w, cx);
+                    return;
+                }
+                if key == "r"
+                    && *mods == Modifiers::default()
+                    && p.recoverable[usize::from(p.history)]
+                {
+                    p.trigger(Recover, w, cx);
                     return;
                 }
                 if key == "/"
@@ -1574,6 +1685,9 @@ impl Render for Panel {
         }
         if let Some(editor) = &self.editing {
             let actions = match editor.prompt {
+                Some(Prompt::Protect) => line()
+                    .child(btn("取消", Back))
+                    .child(btn("确认开启", Protect).text_color(rgb(accent))),
                 Some(Prompt::Discard) => line()
                     .child(btn("继续编辑", Back))
                     .child(btn("保存", Save(false)).text_color(rgb(accent)))
@@ -1586,7 +1700,15 @@ impl Render for Panel {
                     .child(btn("取消", Back))
                     .child(btn("保存", Save(false)).text_color(rgb(accent)))
                     .child(btn("另存为新记录", Save(true)))
-                    .child(btn("删除", Remove).text_color(rgb(0xe04248))),
+                    .child(btn("删除", Remove).text_color(rgb(0xe04248)))
+                    .child(btn(
+                        if editor.protected {
+                            "停止并清除暂存"
+                        } else {
+                            "草稿保护"
+                        },
+                        Protect,
+                    )),
             };
             let h = (f32::from(w.viewport_size().height) - 130.).clamp(72., 520.);
             return root.child(
@@ -1609,6 +1731,11 @@ impl Render for Panel {
                                 self.message.clone()
                             } else if editor.prompt == Some(Prompt::Discard) {
                                 "有未保存的修改，按 Esc 继续编辑".into()
+                            } else if editor.prompt == Some(Prompt::Protect) {
+                                "仅本次编辑 · 原文和修改将在本机明文暂存 24 小时，不共享给 MCP"
+                                    .into()
+                            } else if editor.protected && editor.prompt.is_none() {
+                                editor.status.clone()
                             } else if editor.original.image {
                                 "编辑图片说明和标签，保留原图".into()
                             } else {
@@ -1731,7 +1858,14 @@ impl Render for Panel {
                 return line()
                     .child(btn("‹ 返回结果", ReturnResults).text_color(rgb(accent)))
                     .when(!self.history && !compact, |s| {
-                        s.child(btn("全部历史", ShowHistory))
+                        s.child(btn(
+                            if self.recoverable[1] {
+                                "全部历史 · 有草稿"
+                            } else {
+                                "全部历史"
+                            },
+                            ShowHistory,
+                        ))
                     })
                     .when(compact, |s| s.child(position.clone()));
             }
@@ -1744,9 +1878,21 @@ impl Render for Panel {
                     btn("收藏", Starred)
                         .when(self.starred, |s| s.bg(rgb(card)).text_color(rgb(accent))),
                 )
-                .when(!self.history, |s| s.child(btn("全部历史", ShowHistory)))
+                .when(!self.history, |s| {
+                    s.child(btn(
+                        if self.recoverable[1] {
+                            "全部历史 · 有草稿"
+                        } else {
+                            "全部历史"
+                        },
+                        ShowHistory,
+                    ))
+                })
         };
         let actions = line()
+            .when(self.recoverable[usize::from(self.history)], |s| {
+                s.child(btn("恢复草稿", Recover).text_color(rgb(accent)))
+            })
             .when(!m.recording && !compact, |s| {
                 s.child(btn("手动保存", SaveClipboard))
             })

@@ -312,6 +312,7 @@ fn main() -> anyhow::Result<()> {
     let db = History::open(rusqlite::Connection::open(&path)?)?;
     db.expire()?;
     db.clear_expired_shares()?;
+    db.expire_drafts()?;
     Application::new().run(move |cx| {
         gpui_component::init(cx);
         let model = cx.new(|cx| {
@@ -349,12 +350,18 @@ fn main() -> anyhow::Result<()> {
                 loop {
                     Timer::after(Duration::from_secs(3600)).await;
                     if weak
-                        .update(cx, |m: &mut Model, cx| match m.db.expire() {
-                            Ok(0) => (),
-                            Ok(_) => cx.notify(),
-                            Err(e) => {
-                                m.status = e.to_string();
-                                cx.notify()
+                        .update(cx, |m: &mut Model, cx| {
+                            match m
+                                .db
+                                .expire_drafts()
+                                .and_then(|n| m.db.expire().map(|k| n + k))
+                            {
+                                Ok(0) => (),
+                                Ok(_) => cx.notify(),
+                                Err(e) => {
+                                    m.status = e.to_string();
+                                    cx.notify()
+                                }
                             }
                         })
                         .is_err()
