@@ -16,6 +16,26 @@ if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DI
 d = display.Display()
 
 
+def wait_for(probe, expected):
+    deadline = time.monotonic() + 5
+    while True:
+        actual = probe()
+        if actual == expected:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError((probe.__name__, expected, actual))
+        time.sleep(0.05)
+
+
+def wait_selected(window, x, y):
+    # In the default light theme, the selected label uses the blue accent.
+    def selected():
+        pixels = window.get_image(x, y - 11, 60, 22, X.ZPixmap, 0xffffffff).data
+        return sum(b > r + 100 for b, r in zip(pixels[::4], pixels[2::4])) > 30
+
+    wait_for(selected, True)
+
+
 def key(*names):
     codes = [d.keysym_to_keycode(XK.string_to_keysym(k)) for k in names]
     for c in codes:

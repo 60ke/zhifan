@@ -3,7 +3,7 @@ import sqlite3
 import time
 
 from Xlib import error
-from batch import X, click, d, key, run
+from batch import X, click, d, key, run, wait_for, wait_selected
 from edit import focus
 
 
@@ -38,8 +38,10 @@ def check(path):
     blocked = reserve("z")
     focus(history)
     key("Control_L", "comma")
+    wait_selected(history, 727, 267)
     click(history, 837, 267)
-    assert binding() == ("Ctrl+Alt+B",)
+    wait_for(binding, ("Ctrl+Alt+B",))
+    wait_selected(history, 807, 267)
     old = reserve("v")
     click(history, 917, 267)
     assert binding() == ("Ctrl+Alt+B",)
@@ -52,8 +54,9 @@ def check(path):
     focus(panel)
     key("Control_L", "comma")
     key("Control_L", "Tab")
+    wait_selected(panel, 624, 153)
     click(panel, 738, 153)
-    assert binding() == ("Ctrl+Alt+Z",)
+    wait_for(binding, ("Ctrl+Alt+Z",))
     key("Escape")
     summon("z")
     # A failed settings write must release the candidate and keep the old grab.
@@ -62,6 +65,7 @@ def check(path):
                     WHEN new.key='x11_shortcut' BEGIN SELECT RAISE(ABORT,'test'); END""")
     focus(history)
     key("Control_L", "comma")
+    wait_selected(history, 888, 267)
     click(history, 758, 267)
     key("Escape")
     assert binding() == ("Ctrl+Alt+Z",)

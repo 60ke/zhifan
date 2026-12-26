@@ -1,4 +1,4 @@
-//! Optional move-to-front for automatic captures. Explicit saves create new clips.
+//! Optional duplicate handling for automatic captures. Explicit saves create new clips.
 use crate::{CheckedPng, History, validate_png};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -113,15 +113,18 @@ impl History {
     }
     fn capture_validated(&self, item: Item<'_>) -> Result<i64> {
         let tx = Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
-        let id = if self.setting("repeat").as_deref() == Some("recent")
+        let policy = self.setting("repeat");
+        let id = if matches!(policy.as_deref(), Some("recent" | "keep"))
             && let Some(id) = self.recent_match(item)?
         {
-            tx.execute(
-                "UPDATE clips SET created=unixepoch(),ordinal=(
-                SELECT COALESCE(max(ordinal),0)+1 FROM clips WHERE created=unixepoch()
-            ) WHERE id=?",
-                [id],
-            )?;
+            if policy.as_deref() == Some("recent") {
+                tx.execute(
+                    "UPDATE clips SET created=unixepoch(),ordinal=(
+                        SELECT COALESCE(max(ordinal),0)+1 FROM clips WHERE created=unixepoch()
+                    ) WHERE id=?",
+                    [id],
+                )?;
+            }
             id
         } else {
             match item {
@@ -163,6 +166,46 @@ mod tests {
         assert_eq!(h.list("", false)?.len(), 5);
         Ok(())
     }
+    #[test]
+    fn keep_does_not_write_or_refresh_shared_records() -> Result<()> {
+        let h = store()?;
+        h.set("repeat", "keep")?;
+        h.set("mcp", "on")?;
+        let text = h.save(None, "one", "设计")?;
+        h.grant(&h.review(text)?, Term::Hour)?;
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
+        let image = h.save_png(bytes, "caption", "原图")?;
+        h.0.execute("UPDATE clips SET created=unixepoch()-3600", [])?;
+        let newest = h.capture(Text("two"))?;
+        let before = h.0.total_changes();
+        assert_eq!(h.capture(Text("one"))?, text);
+        assert_eq!(h.capture(Png(bytes))?, image);
+        assert_eq!(h.0.total_changes(), before);
+        assert_eq!(h.list("", false)?[0].id, newest);
+        assert_eq!(h.shared_query("")?[0].id, text);
+        assert_ne!(h.capture(Text("caption"))?, image);
+        assert_ne!(h.save(None, "one", "")?, text);
+        Ok(())
+    }
+
+    #[test]
+    fn keep_skips_only_visible_recent_matches() -> Result<()> {
+        let h = store()?;
+        h.set("repeat", "keep")?;
+        h.set("retention", "7")?;
+        let old = h.save(None, "expired", "")?;
+        h.0.execute("UPDATE clips SET created=unixepoch()-864000", [])?;
+        assert_ne!(h.capture(Text("expired"))?, old);
+        let outside = h.save(None, "outside", "")?;
+        let inside = h.save(None, "inside", "")?;
+        for _ in 0..99 {
+            h.save(None, "filler", "")?;
+        }
+        assert_eq!(h.capture(Text("inside"))?, inside);
+        assert_ne!(h.capture(Text("outside"))?, outside);
+        Ok(())
+    }
+
     #[test]
     fn stable_identity_metadata_and_order() -> Result<()> {
         let h = store()?;

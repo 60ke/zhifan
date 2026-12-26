@@ -534,7 +534,17 @@ impl Panel {
             }
         };
         let recording = || {
-            let recent = db.setting("repeat").as_deref() == Some("recent");
+            // Keep shortcut and paste controls stationary when changing policy.
+            let policy = match db.setting("repeat").as_deref() {
+                Some("recent") => Some(
+                    "重复内容 · 检查最近 100 条，更新时间并重新计算保留天数。已共享文本会显示新时间，共享截止时间不变。",
+                ),
+                Some("keep") => Some(
+                    "重复内容 · 最近 100 条内有相同内容时，保留原位置、时间和保留期限。手动保存仍会新增记录。",
+                ),
+                _ => None,
+            };
+            let with_policy = |area: Div| area.when_some(policy, |s, text| s.child(help(text)));
             let controls = row()
                 .child(label("自动记录"))
                 .child(link(
@@ -557,11 +567,18 @@ impl Panel {
                 }
                 None => "仅本次运行有效。文本和 PNG 明文保存在本机，复制密码前请暂停。".into(),
             };
-            let mut area=group("记录与粘贴")
+            let mut area = group("记录与粘贴")
                 .child(controls)
                 .child(help(&notice))
-                .child(options("重复内容","repeat",&[("new","新增记录"),("recent","移到最前")]))
-                .when(recent,|s|s.child(help("检查最近 100 条，更新时间并重新计算保留天数。已共享文本会显示新时间，共享截止时间不变。")));
+                .child(options(
+                    "重复内容",
+                    "repeat",
+                    &[
+                        ("new", "新增记录"),
+                        ("recent", "移到最前"),
+                        ("keep", "保持原位"),
+                    ],
+                ));
             #[cfg(target_os = "linux")]
             if let Some((binding, ready)) = self.x11_shortcut(cx) {
                 area = area.child(
@@ -571,9 +588,9 @@ impl Panel {
                     ),
                 );
                 if !ready {
-                    return area.child(help(&format!(
+                    return with_policy(area.child(help(&format!(
                         "{binding} 注册失败。请改选其他组合，或解除占用后点原组合重试。"
-                    )));
+                    ))));
                 }
             }
             #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -593,10 +610,10 @@ impl Panel {
                 );
                 if active.is_none() {
                     let key = Binding::load(db.setting("native_shortcut").as_deref());
-                    return area.child(help(&format!(
+                    return with_policy(area.child(help(&format!(
                         "{} 注册失败。请改选其他组合，或解除占用后点原组合重试。",
                         key.label()
-                    )));
+                    ))));
                 }
             }
             if let Some((key, shortcut)) = self.paste_option(cx) {
@@ -612,7 +629,7 @@ impl Panel {
             } else {
                 area = area.child(help("当前没有可用的全局快捷键，选择内容后请手动粘贴。"))
             }
-            area
+            with_policy(area)
         };
         let storage = || {
             group("数据与备份")
