@@ -111,6 +111,10 @@ def test(binary):
             check=True,
         )
         summon()
+        subprocess.run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"], check=True, timeout=3)
+        time.sleep(0.45)
+        assert focused() == app.pid and not out.read_text(), "Ctrl+C must not send Ctrl+V"
+        assert subprocess.check_output(["wl-paste", "-n"], timeout=3).decode() == "Sway 知返"
         key("Return")
         assert out.read_text() == "Sway 知返", (out.read_text(), focused(), first.pid)
         # Replace the selected payload while the original window regains focus.

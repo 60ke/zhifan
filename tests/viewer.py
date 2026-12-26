@@ -52,6 +52,10 @@ def check(path):
         raise AssertionError((index, low, high, counts))
 
     expect(1, 20000, 30000)
+    key("Control_L", "c")
+    assert subprocess.check_output(
+        ["xclip", "-selection", "clipboard", "-t", "image/png", "-out"], timeout=4
+    ) == png
     key("w")
     expect(0, 850000)
     key("End")

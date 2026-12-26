@@ -79,6 +79,38 @@ with tempfile.TemporaryDirectory() as tmp:
             db.execute("INSERT INTO settings VALUES('edge','右侧')")
         summon()
         assert panel.get_geometry().width < d.screen().width_in_pixels / 2
+        def mark_clipboard():
+            root.clipboard_clear()
+            root.clipboard_append("unchanged")
+            pump()
+
+        def check_copy():
+            assert focus() == panel.id and not entry.get(), "copy must keep the panel active"
+            assert root.clipboard_get() == "Zhifan 知返"
+
+        mark_clipboard()
+        keys("Control_L", "Return")
+        keys("Control_L", "Alt_L", "1")
+        assert focus() == panel.id and root.clipboard_get() == "unchanged"
+        keys("Control_L", "c")
+        check_copy()
+        keys("space")
+        mark_clipboard()
+        keys("Control_L", "c")
+        assert root.clipboard_get() == "unchanged", "empty text selection"
+        keys("Control_L", "Shift_L", "c")
+        check_copy()
+        mark_clipboard()
+        g = panel.get_geometry()
+        xtest.fake_input(d, X.MotionNotify, x=g.x+145, y=g.y+20)
+        xtest.fake_input(d, X.ButtonPress, 1)
+        xtest.fake_input(d, X.ButtonRelease, 1)
+        d.sync()
+        pump(0.45)
+        check_copy()
+        keys("Escape")
+        assert focus() == panel.id, "copy button must keep preview open"
+        print("X11 list and preview copy without paste, selection and modifier guards OK")
         keys("Return")
         assert focus() == target and entry.get() == "Zhifan 知返", (focus(), target, entry.get())
         summon()

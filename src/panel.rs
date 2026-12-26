@@ -36,6 +36,7 @@ enum Command {
     Quit,
     Back,
     Copy(i64),
+    CopyOnly(i64),
     Favorite(i64),
     Edit(i64, bool),
     Save(bool),
@@ -932,7 +933,7 @@ impl Panel {
         let model = self.model.clone();
         let db = &model.read(cx).db;
         match a {
-            Copy(id) => {
+            Copy(id) | CopyOnly(id) => {
                 let content = if db.is_image(id)? {
                     let image = Image::from_bytes(ImageFormat::Png, db.png(id)?);
                     model.update(cx, |m, cx| m.output.write(&image, cx))?;
@@ -1569,6 +1570,31 @@ impl Render for Panel {
                 if !p.focus.is_focused(w) || p.editing.is_some() {
                     return;
                 }
+                // Copying for inspection must not dismiss the panel or synthesize
+                // a paste. The text reader owns plain Ctrl+C for its selection.
+                if key == "c"
+                    && (mods.control || mods.platform)
+                    && !mods.alt
+                    && p.selection.mode == Mode::Off
+                    && p.preview
+                        .as_ref()
+                        .is_none_or(|(_, _, image)| *image || mods.shift)
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    if !e.is_held
+                        && !p.location_missing
+                        && p.pending_location.is_none()
+                        && let Some(id) = p
+                            .preview
+                            .as_ref()
+                            .map(|v| v.0)
+                            .or_else(|| p.ids.get(p.selected).copied())
+                    {
+                        p.trigger(CopyOnly(id), w, cx);
+                    }
+                    return;
+                }
                 if key == "d"
                     && (mods.control || mods.platform)
                     && !mods.alt
@@ -1637,7 +1663,7 @@ impl Render for Panel {
                     }
                     let action = match key {
                         "space" => Back,
-                        "enter" => Copy(*id),
+                        "enter" if *mods == Modifiers::default() => Copy(*id),
                         "e" => Edit(*id, false),
                         _ => return,
                     };
@@ -1758,7 +1784,11 @@ impl Render for Panel {
                     w.prevent_default();
                     return;
                 }
-                if e.keystroke.modifiers.alt
+                if mods.alt
+                    && !mods.control
+                    && !mods.platform
+                    && !mods.shift
+                    && !e.is_held
                     && let Ok(n @ 1..=9) = key.parse::<usize>()
                 {
                     if let Some(index) = p.shortcut_range().nth(n - 1)
@@ -1805,7 +1835,7 @@ impl Render for Panel {
                         "space" => Preview(id),
                         "end" => Jump(p.ids.len() - 1),
                         "home" => Jump(0),
-                        "enter" => Copy(id),
+                        "enter" if *mods == Modifiers::default() => Copy(id),
                         "e" => Edit(id, false),
                         "t" => Edit(id, true),
                         _ => return,
@@ -2020,7 +2050,7 @@ impl Render for Panel {
                 .flex_wrap()
                 .child(btn("‹ 返回", Back))
                 .child(btn("编辑", Edit(*id, false)))
-                .child(btn(if *image { "复制" } else { "复制全文" }, Copy(*id)))
+                .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
             if *image {
                 use viewer::Zoom::*;
