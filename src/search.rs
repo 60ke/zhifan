@@ -1,7 +1,8 @@
 // UI searches return ordered keys. Only visible cards fetch their previews.
 use super::{Clip, History};
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use regex::{Regex, RegexBuilder};
+use rusqlite::{Connection, functions::FunctionFlags};
 use std::{path::Path, sync::Weak};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,15 +36,29 @@ impl Search {
             tags.push(&rest[..end]);
             phrase = rest[end..].trim_start();
         }
+        // Escape just the leading hash of a literal phrase, e.g. a color value.
+        if phrase.starts_with(r"\#") {
+            phrase = &phrase[1..];
+        }
         (tags, phrase)
     }
     pub fn run(&self, path: &Path, alive: Weak<()>) -> Result<Vec<i64>> {
-        let conn = History::reader(path)?.0;
-        conn.progress_handler(1000, Some(move || alive.strong_count() == 0));
-        self.ids(&conn)
+        Ok(self.run_with_matcher(path, alive)?.0)
     }
 
+    pub fn run_with_matcher(&self, path: &Path, alive: Weak<()>) -> Result<(Vec<i64>, Matcher)> {
+        let conn = History::reader(path)?.0;
+        conn.progress_handler(1000, Some(move || alive.strong_count() == 0));
+        let matcher = self.compile()?;
+        Ok((self.scan(&conn, &matcher)?, matcher))
+    }
+
+    #[cfg(test)]
     fn ids(&self, conn: &Connection) -> Result<Vec<i64>> {
+        self.scan(conn, &self.compile()?)
+    }
+
+    fn scan(&self, conn: &Connection, matcher: &Matcher) -> Result<Vec<i64>> {
         let mut sql = String::from("SELECT id FROM clips WHERE 1");
         if self.favorites {
             sql.push_str(" AND favorite=1");
@@ -55,30 +70,117 @@ impl Search {
             Filter::Tagged => " AND tags<>''",
             Filter::Shared => " AND (shared=1 OR share_until>unixepoch())",
         });
-        let (mut terms, phrase) = self.parts();
-        for _ in &terms {
-            sql.push_str(" AND instr(' '||lower(tags)||' ',' '||lower(?)||' ')");
-        }
-        if !phrase.is_empty() {
-            sql.push_str(" AND (instr(lower(body),lower(?)) OR instr(lower(tags),lower(?)))");
-            terms.extend([phrase, phrase]);
-        }
+        matcher.clone().append_condition(conn, &mut sql)?;
         sql.push_str(" ORDER BY created DESC,id DESC");
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(terms), |r| r.get(0))?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn compile(&self) -> Result<Matcher> {
+        let (tags, phrase) = self.parts();
+        Ok(Matcher {
+            tags: tags.into_iter().map(literal).collect::<Result<_>>()?,
+            phrase: (!phrase.is_empty()).then(|| literal(phrase)).transpose()?,
+        })
+    }
+
     pub fn preview(&self, history: &History, id: i64) -> Result<Clip> {
-        let (_, phrase) = self.parts();
+        self.compile()?.preview(history, id)
+    }
+}
+
+fn literal(text: &str) -> Result<Regex> {
+    // Simple Unicode case folding, including Greek final sigma. User input
+    // is always literal, even when it looks like a regular expression.
+    Ok(RegexBuilder::new(&regex::escape(text))
+        .case_insensitive(true)
+        .build()?)
+}
+
+#[derive(Default, Clone)]
+pub struct Matcher {
+    tags: Vec<Regex>,
+    phrase: Option<Regex>,
+}
+
+impl Matcher {
+    fn matches(&self, body: &str, tags: &str) -> bool {
+        self.tags.iter().all(|term| {
+            tags.split_whitespace()
+                .any(|tag| term.find(tag).is_some_and(|m| m.range() == (0..tag.len())))
+        }) && self
+            .phrase
+            .as_ref()
+            .is_none_or(|needle| needle.is_match(body) || needle.is_match(tags))
+    }
+
+    // Each background search and MCP request owns its read connection.
+    // Keep permission checks and LIMIT in the calling SQL statement.
+    pub(super) fn append_condition(self, conn: &Connection, sql: &mut String) -> Result<()> {
+        if self.tags.is_empty() && self.phrase.is_none() {
+            return Ok(());
+        }
+        conn.create_scalar_function(
+            "zhifan_match",
+            2,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_DIRECTONLY,
+            move |ctx| {
+                let body = ctx.get_raw(0);
+                let tags = ctx.get_raw(1);
+                Ok(self.matches(body.as_str()?, tags.as_str()?))
+            },
+        )?;
+        sql.push_str(" AND zhifan_match(body,tags)");
+        Ok(())
+    }
+
+    pub fn highlights(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        self.phrase
+            .iter()
+            .flat_map(|re| re.find_iter(text).map(|m| m.range()))
+            .collect()
+    }
+
+    pub fn tag_matches(&self, tag: &str) -> bool {
+        self.tags
+            .iter()
+            .any(|re| re.find(tag).is_some_and(|m| m.range() == (0..tag.len())))
+            || self.phrase.as_ref().is_some_and(|re| re.is_match(tag))
+    }
+
+    pub fn preview(&self, history: &History, id: i64) -> Result<Clip> {
         let mut stmt=history.0.prepare_cached(
-            "SELECT id, CASE WHEN pos>15 THEN '…'||substr(body,pos-14,299) ELSE substr(body,1,300) END,
+            "SELECT id, CASE WHEN ?2 THEN body ELSE substr(body,1,300) END,
               tags,favorite,(shared=1 OR share_until>unixepoch()),strftime('%m-%d %H:%M',created,'unixepoch','localtime'),
-              EXISTS(SELECT 1 FROM images WHERE images.id=entry.id),
+              EXISTS(SELECT 1 FROM images WHERE images.id=clips.id),
               CASE WHEN share_until>unixepoch() THEN strftime('%H:%M',share_until,'unixepoch','localtime') END
-             FROM (SELECT *,CASE WHEN ?2='' THEN 0 ELSE instr(lower(body),lower(?2)) END AS pos
-                   FROM clips WHERE id=?1) AS entry")?;
-        Ok(stmt.query_row(params![id, phrase], Clip::from_row)?)
+             FROM clips WHERE id=?1")?;
+        let mut clip = stmt.query_row((id, self.phrase.is_some()), Clip::from_row)?;
+        if let Some(re) = &self.phrase {
+            let offset = re.find(&clip.body).map_or(0, |m| m.start());
+            let start = clip.body[..offset]
+                .char_indices()
+                .rev()
+                .nth(13)
+                .map_or(0, |(i, _)| i);
+            // A short prefix usually fits the history row. Avoid replacing
+            // just one or two characters with an ellipsis.
+            if start > 0
+                && (clip.body[..offset].chars().nth(27).is_some()
+                    || clip.body[..offset].contains('\n'))
+            {
+                clip.body = std::iter::once('…')
+                    .chain(clip.body[start..].chars().take(299))
+                    .collect();
+            } else if let Some((end, _)) = clip.body.char_indices().nth(300) {
+                clip.body.truncate(end);
+                clip.body.shrink_to_fit();
+            }
+        }
+        Ok(clip)
     }
 }
 
@@ -104,10 +206,11 @@ impl History {
             favorites,
             ..Default::default()
         };
+        let matcher = search.compile()?;
         search
-            .ids(&self.0)?
+            .scan(&self.0, &matcher)?
             .into_iter()
-            .map(|id| search.preview(self, id))
+            .map(|id| matcher.preview(self, id))
             .collect()
     }
 }
@@ -136,6 +239,60 @@ mod tests {
         assert_eq!(h.body(id).unwrap(), body);
         q.text = "%' OR 1=1 --".into();
         assert!(q.ids(&h.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unicode_cards_and_mcp_match_the_same_literal_terms() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        db.set("mcp", "on")?;
+        let body = format!("{}🏔️Résumé [A.*] ΣΟΣ", "中文".repeat(500));
+        let id = db.save(None, &body, "设计 Été")?;
+        db.grant(&db.review(id)?, crate::sharing::Term::Hour)?;
+        let partial = db.save(None, &body, "设计 Été稿")?;
+        db.grant(&db.review(partial)?, crate::sharing::Term::Hour)?;
+        let hidden = db.save(None, &body, "设计 Été")?;
+        let q = "#ÉTÉ #设计 RÉSUMÉ [a.*] σος";
+        let results = db.list(q, false)?;
+        assert_eq!(
+            results.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![hidden, id]
+        );
+        let matcher = Search {
+            text: q.into(),
+            ..Default::default()
+        }
+        .compile()?;
+        assert!(matcher.tag_matches("été") && !matcher.tag_matches("été稿"));
+        let text = &results[0].body;
+        assert!(text.starts_with('…'));
+        let hits = matcher.highlights(text);
+        assert_eq!(
+            hits.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),
+            ["Résumé [A.*] ΣΟΣ"]
+        );
+        let shared = db.shared_query(q)?;
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].body, body);
+        assert_eq!(shared[0].id, id);
+        assert!(db.shared_query("#ÉTÉ #设计 RÉSUMÉ [a.abc]")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn leading_hash_can_be_literal() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        let short = "用快捷键唤醒面板后，输入 / 开始搜索。";
+        db.save(None, short, "")?;
+        assert_eq!(db.list("搜索", false)?[0].body, short);
+        let color = db.save(None, "#FFAA00", "设计")?;
+        let tag = db.save(None, "标签", "FFAA00")?;
+        assert_eq!(db.list("#ffaa00", false)?[0].id, tag);
+        for q in [r"\#ffaa00", r"#设计 \#FFAA00"] {
+            let results = db.list(q, false)?;
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].id, color);
+        }
+        Ok(())
     }
 
     #[test]

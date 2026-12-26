@@ -75,7 +75,7 @@ def expect_color(panel, rgb):
     raise AssertionError("missing expected thumbnail color")
 
 
-def check_location(path):
+def check_location(path, previous_clip):
     # Locate a non-first match by ID, inspect its unfiltered neighbor, then
     # return after both the result index and the history index have changed.
     key("slash")
@@ -92,7 +92,7 @@ def check_location(path):
     time.sleep(0.2)
     key("l")
     time.sleep(0.6)
-    expect_clip("need")
+    expect_clip(previous_clip)
     key("Right")
     key("Return")
     expect_clip("record 49999")
@@ -165,6 +165,7 @@ def check_images(panel, path):
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "zhifan" / "history.db"
     path.parent.mkdir()
+    mixed = "片段" * 400 + "Résumé [A.*] 🏔️"
     oldest = "原始记录" * 200 + "needle"
     with sqlite3.connect(path) as db:
         db.executescript("""
@@ -174,6 +175,8 @@ with tempfile.TemporaryDirectory() as tmp:
         """)
         db.execute("UPDATE clips SET body=?,tags='UX client' WHERE id=1", [oldest])
         db.execute("UPDATE clips SET body='need',tags='UX' WHERE id=2")
+        db.execute("UPDATE clips SET body=?,tags='客户 Été' WHERE id=3", [mixed])
+        db.execute("UPDATE clips SET body=?,tags='客户 Été稿' WHERE id=4", [mixed+" partial"])
         db.executemany("UPDATE clips SET body=? WHERE id=?",
                        [("marker first", 60000), ("marker middle", 50000),
                         ("marker oldest", 40000)])
@@ -212,7 +215,17 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(0.6)
         key("Return")
         expect_clip("need")
-        check_location(path)
+        key("slash")
+        time.sleep(0.2)
+        key("Control_L", "a")
+        subprocess.run(["xclip", "-selection", "clipboard", "-in"],
+                       input="#ÉTÉ #客户 RÉSUMÉ [a.*]".encode(), check=True)
+        key("Control_L", "v")
+        time.sleep(0.75)
+        key("Return")
+        expect_clip(mixed)
+        print("Unicode mixed tag/phrase search and full original text OK")
+        check_location(path, mixed)
         check_images(panel, path)
         assert app.poll() is None
         print(

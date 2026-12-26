@@ -110,6 +110,7 @@ pub struct Panel {
     ids: Vec<i64>,
     cards: std::collections::HashMap<i64, Clip>,
     criteria: Search,
+    matcher: zhifan::search::Matcher,
     // IDs stay stable when clipboard entries arrive during an async search.
     saved_results: Option<(Search, i64)>,
     pending_location: Option<i64>,
@@ -273,6 +274,7 @@ impl Panel {
             ids: vec![],
             cards: Default::default(),
             criteria: Search::default(),
+            matcher: Default::default(),
             saved_results: None,
             pending_location: None,
             location_missing: false,
@@ -742,7 +744,7 @@ impl Panel {
             }
             let cancel = alive.clone();
             let result = cx
-                .background_spawn(async move { criteria.run(&path, cancel) })
+                .background_spawn(async move { criteria.run_with_matcher(&path, cancel) })
                 .await;
             let _ = weak.update_in(cx, |p, w, cx| {
                 if alive.strong_count() == 0 {
@@ -751,7 +753,8 @@ impl Panel {
                 p.searching = None;
                 p.cards.clear();
                 match result {
-                    Ok(ids) => {
+                    Ok((ids, matcher)) => {
+                        p.matcher = matcher;
                         if let Some((id, _, _)) = &p.preview
                             && !ids.contains(id)
                         {
@@ -1804,7 +1807,7 @@ impl Render for Panel {
         self.images.retain(visible, w);
         for &id in visible {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.cards.entry(id)
-                && let Ok(card) = self.criteria.preview(&m.db, id)
+                && let Ok(card) = self.matcher.preview(&m.db, id)
             {
                 entry.insert(card);
             }
@@ -2092,17 +2095,28 @@ impl Render for Panel {
                                     )
                                 })
                         };
+                        let hit = HighlightStyle {
+                            background_color: Some(rgba((accent << 8) | 0x40).into()),
+                            font_weight: Some(FontWeight::BOLD),
+                            ..Default::default()
+                        };
                         let tags = || {
+                            let mut labels = String::new();
+                            let mut highlights = Vec::new();
+                            for tag in r.tags.split_whitespace() {
+                                let start = labels.len();
+                                labels.push('#');
+                                labels.push_str(tag);
+                                if self.matcher.tag_matches(tag) {
+                                    highlights.push((start..labels.len(), hit));
+                                }
+                                labels.push(' ');
+                            }
                             div()
                                 .text_color(rgb(accent))
                                 .text_size(px(12.))
                                 .truncate()
-                                .child(
-                                    r.tags
-                                        .split_whitespace()
-                                        .map(|t| format!("#{t} "))
-                                        .collect::<String>(),
-                                )
+                                .child(StyledText::new(labels).with_highlights(highlights))
                         };
                         let preview = || {
                             let base = div().min_h_0().overflow_hidden().flex_1();
@@ -2131,10 +2145,19 @@ impl Render for Panel {
                                 .when(kind == "代码", |s| {
                                     s.font_family("monospace").text_size(px(13.))
                                 })
-                                .child(if single_line {
-                                    r.body.split_whitespace().collect::<Vec<_>>().join(" ")
-                                } else {
-                                    r.body.clone()
+                                .child({
+                                    let text = if single_line {
+                                        r.body
+                                            .chars()
+                                            .map(|c| if c.is_whitespace() { ' ' } else { c })
+                                            .collect()
+                                    } else {
+                                        r.body.clone()
+                                    };
+                                    let ranges = self.matcher.highlights(&text);
+                                    StyledText::new(text).with_highlights(
+                                        ranges.into_iter().map(|range| (range, hit)),
+                                    )
                                 })
                         };
                         div()

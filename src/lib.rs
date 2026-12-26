@@ -231,25 +231,27 @@ impl History {
     }
     // MCP has a separate, permission-gated query. It never uses UI search results.
     fn shared_query(&self, q: &str) -> Result<Vec<Clip>> {
-        let q = q.trim();
+        let matcher = search::Search {
+            text: q.into(),
+            ..Default::default()
+        }
+        .compile()?;
         // Older installations have no deadlines until the GUI upgrades the database.
         let grant = if sharing::has_deadline(&self.0)? {
             "(shared=1 OR share_until>unixepoch())"
         } else {
             "shared=1"
         };
-        let mut stmt=self.0.prepare(&format!("SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL
+        let mut sql=format!("SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL
         FROM clips WHERE {grant} AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
         AND (SELECT value FROM settings WHERE key='mcp')='on'
         AND (favorite OR created >= unixepoch() - 86400 * COALESCE(
             (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
-        AND CASE WHEN ?1 THEN instr(' '||lower(tags)||' ',' '||lower(?2)||' ')
-        ELSE instr(lower(body),lower(?2)) OR instr(lower(tags),lower(?2)) END
-        ORDER BY created DESC,id DESC LIMIT 20"))?;
-        let rows = stmt.query_map(
-            params![q.starts_with('#'), q.strip_prefix('#').unwrap_or(q)],
-            Clip::from_row,
-        )?;
+        ");
+        matcher.append_condition(&self.0, &mut sql)?;
+        sql.push_str(" ORDER BY created DESC,id DESC LIMIT 20");
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([], Clip::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn reader(path: &std::path::Path) -> Result<Self> {

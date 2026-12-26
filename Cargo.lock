@@ -8024,6 +8024,7 @@ dependencies = [
  "ksni",
  "png 0.18.1",
  "raw-window-handle",
+ "regex",
  "resvg",
  "rmcp",
  "rusqlite",

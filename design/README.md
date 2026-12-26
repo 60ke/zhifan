@@ -4,7 +4,7 @@
 
 ## 历史窗口实测
 
-[双窗口停靠设置](runtime-dock.png) · [单行列表](runtime-history.png) · [多选整理](runtime-selection.png) · [MCP 全文确认与限时共享](runtime-share.png)
+[双窗口停靠设置](runtime-dock.png) · [单行列表](runtime-history.png) · [正文与标签高亮](runtime-matches.png) · [多选整理](runtime-selection.png) · [MCP 全文确认与限时共享](runtime-share.png)
 
 [筛选结果](runtime-results.png)中的第 3 条记录位于[完整历史](runtime-location.png)的第 10 条。[底部紧凑面板](runtime-compact-search.png)同样支持定位与预览。三张图均来自 Linux X11 实测，使用示例数据。
 

@@ -34,8 +34,8 @@ with tempfile.TemporaryDirectory() as tmp:
                                 clientInfo=dict(name="test",version="1")), 1)
         call("notifications/initialized", {})
         assert [t["name"] for t in call("tools/list", {}, 2)["tools"]] == ["search_history"]
-        def read(i):
-            result = call("tools/call",dict(name="search_history",arguments={"query":""}),i)
+        def read(i, query=""):
+            result = call("tools/call",dict(name="search_history",arguments={"query":query}),i)
             return [row["body"] for row in json.loads(result["content"][0]["text"])]
         assert read(3) == []
         db.execute("INSERT INTO settings VALUES ('mcp','on')")
@@ -59,6 +59,16 @@ with tempfile.TemporaryDirectory() as tmp:
         db.execute("UPDATE settings SET value='off'")
         db.commit()
         assert read(9) == []
+        db.executescript("""
+        UPDATE settings SET value='on';
+        INSERT INTO clips VALUES(3,'Résumé 100%_日程','客户 Été',0,1,0,0),
+            (4,'Résumé 100%_日程 private','客户 Été',0,0,0,0),
+            (5,'Résumé 100%_日程 expired','客户 Été',0,0,0,unixepoch()-1),
+            (6,'Résumé 100%_日程 partial','客户 Été稿',0,1,0,0);
+        """)
+        assert read(10, "#ÉTÉ #客户 RÉSUMÉ 100%_") == ["Résumé 100%_日程"]
+        assert read(11, "#ÉTÉ #客户 .*") == []
+        assert read(12, "#ÉTÉ #供应商") == []
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         print("MCP stdio permissions OK")
