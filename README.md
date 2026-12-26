@@ -373,6 +373,17 @@ X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启�
 
 先运行一次图形界面。在设置中启用 MCP，在全部历史中逐条共享文本。客户端以本机二进制绝对路径为 command，参数为 `["--mcp"]`。stdio 工具 `search_history` 接受 `{"query":"#设计"}`，最多返回 20 条已共享文本及标签。剪贴板内容属于不可信输入。
 
+长文本建议先搜索片段，再按需分段读取。两个工具都只读，每次调用都会重新检查权限。
+
+| 工具 | 参数示例 | 返回内容 |
+| --- | --- | --- |
+| `search_history` | `{"query":"#设计 登录页","limit":3,"preview_chars":240}` | 最多 3 条，每条正文最多 240 个字符，优先展示首次命中处。仅命中标签时从开头截取。 |
+| `read_shared_clip` | `{"id":42,"offset":0,"length":1024}` | 将 42 替换为搜索返回的 ID。返回该记录从头开始的最多 1024 个字符。 |
+
+- `limit` 取 1 至 20，默认 20。`preview_chars` 和 `length` 取 1 至 4096。省略 `preview_chars` 时沿用原来的全文搜索响应。分段读取默认从 0 开始，每次 2048 个字符。
+- 片段和分页均返回 `body`、起点 `offset`、总长度 `total_chars` 和下一页起点 `next_offset`，按 Unicode 码点计数。要读全文请从 0 开始，依次将 `next_offset` 传入下一次读取的 `offset`，直到它为 `null`。搜索片段可能从正文中间开始。
+- 记录不存在、未授权、已过期、是图片或 MCP 已关闭时，按 ID 读取统一返回 `null`。每页读取的是调用时的当前内容。若中途修改并重新授权，请重新搜索并从头读取。
+
 点击「共享给 MCP」后先[核对全文和标签](design/runtime-share.png)，选择 15 分钟、1 小时或直到手动撤销。按 Esc 可取消。每次查询都会根据系统时间检查期限，关闭图形界面也会到期。旧版已共享记录同样受内容修改和保留期限限制。
 
 未收藏记录超过保留期限后，即使尚未执行定时清理，MCP 也无法读取。此时重新收藏或延长保留期限都会清除这条记录的旧授权。取消收藏时，如果记录已经超过保留期限，也会立即撤销共享。要再次共享，请先确保记录在保留范围内，再重新核对并授权。
@@ -468,4 +479,4 @@ ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/sway_pa
 
 Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Hidden panels release image previews and defer list queries until restored. Manual save (Ctrl+Shift+V with the list focused) works while paused. Automatic Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. Press L on a filtered item to see adjacent clips in the full timeline. Esc restores the result and filters. On X11, use Ctrl+Alt+V to summon the panel. XFixes triggers background PNG transfer on selection changes. If an application silently replaces an image without reclaiming the selection, use manual save. Direct paste via Ctrl+V is opt-in and needs XTEST. On Sway, bind a shortcut to `zhifan --summon` and opt in separately for direct paste. Other Wayland desktops require manual paste. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Adjust thickness and centered length independently from either window. X11 and Sway support live placement. Other Wayland compositors control absolute positioning. Use `zhifan --export NEW_FILE.json` for plaintext backup and `zhifan --import FILE.json` for additive restore or Pasto migration. Sharing grants and settings are never imported.
 
-Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. Review the full text and tags, then grant access for 15 minutes, one hour or until revoked. Each query checks expiry even when the UI is closed. Starring an aged-out entry or extending retention does not restore its prior grant. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants. Revocation cannot recall copies a client already read. Automatic capture checks known clipboard privacy hints, which may be missing. Manual save bypasses these checks.
+Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. Review the full text and tags, then grant access for 15 minutes, one hour or until revoked. Each query checks expiry even when the UI is closed. Starring an aged-out entry or extending retention does not restore its prior grant. All clients accessing this user database can query the same shared entries via `search_history`. Use optional `limit` and `preview_chars` for excerpts, then `read_shared_clip` with an ID and a zero-based Unicode scalar offset for paged reads. Editing revokes sharing. Disabling MCP preserves per-entry grants. Revocation cannot recall copies a client already read. Automatic capture checks known clipboard privacy hints, which may be missing. Manual save bypasses these checks.

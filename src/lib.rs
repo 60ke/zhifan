@@ -310,28 +310,53 @@ impl History {
             ..Default::default()
         }
         .compile()?;
+        self.shared_results(matcher, 20)
+    }
+
+    fn shared_results(&self, matcher: search::Matcher, limit: usize) -> Result<Vec<Clip>> {
+        ensure!((1..=20).contains(&limit), "无效结果数量");
+        let mut sql = format!(
+            "SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL {}",
+            self.shared_scope()?
+        );
+        matcher.append_condition(&self.0, &mut sql)?;
+        if capture::has_ordinal(&self.0)? {
+            sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC LIMIT ?");
+        } else {
+            sql.push_str(" ORDER BY created DESC,id DESC LIMIT ?");
+        }
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([limit], Clip::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    // Both search and direct reads check the grant in the same statement
+    // that fetches the text. Do not trust an ID from an earlier search.
+    fn shared_scope(&self) -> Result<String> {
         // Older installations have no deadlines until the GUI upgrades the database.
         let grant = if sharing::has_deadline(&self.0)? {
             "(shared=1 OR share_until>unixepoch())"
         } else {
             "shared=1"
         };
-        let mut sql=format!("SELECT id,body,tags,favorite,1,strftime('%m-%d %H:%M',created,'unixepoch','localtime'),0,NULL
+        Ok(format!("
         FROM clips WHERE {grant} AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
         AND (SELECT value FROM settings WHERE key='mcp')='on'
         AND (favorite OR created >= unixepoch() - 86400 * COALESCE(
             (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
-        ");
-        matcher.append_condition(&self.0, &mut sql)?;
-        if capture::has_ordinal(&self.0)? {
-            sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC LIMIT 20");
-        } else {
-            sql.push_str(" ORDER BY created DESC,id DESC LIMIT 20");
-        }
-        let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map([], Clip::from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        "))
     }
+
+    pub fn shared_text(id: i64) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let db = Self::reader(&path()?)?;
+        let sql = format!("SELECT body {} AND clips.id=?", db.shared_scope()?);
+        Ok(db.0.query_row(&sql, [id], |row| row.get(0)).optional()?)
+    }
+
+    pub fn shared_limited(matcher: search::Matcher, limit: usize) -> Result<Vec<Clip>> {
+        Self::reader(&path()?)?.shared_results(matcher, limit)
+    }
+
     pub fn reader(path: &std::path::Path) -> Result<Self> {
         Ok(Self(Connection::open_with_flags(
             path,

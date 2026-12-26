@@ -240,6 +240,23 @@ impl Matcher {
         Ok(())
     }
 
+    /// Prefer the complete first match when the excerpt has room for it.
+    /// Return a Unicode scalar offset, not a UTF-8 byte index.
+    pub fn excerpt_offset(&self, text: &str, length: usize) -> usize {
+        let Some(hit) = self.phrase.as_ref().and_then(|re| re.find(text)) else {
+            return 0;
+        };
+        let context = length
+            .saturating_sub(hit.as_str().chars().count())
+            .min(length / 4)
+            .min(48);
+        text[..hit.start()]
+            .chars()
+            .count()
+            .saturating_sub(context)
+            .min(text.chars().count().saturating_sub(length))
+    }
+
     pub fn highlights(&self, text: &str) -> Vec<std::ops::Range<usize>> {
         self.phrase
             .iter()

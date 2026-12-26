@@ -33,17 +33,33 @@ with tempfile.TemporaryDirectory() as tmp:
         call("initialize", dict(protocolVersion="2025-06-18",capabilities={},
                                 clientInfo=dict(name="test",version="1")), 1)
         call("notifications/initialized", {})
-        assert [t["name"] for t in call("tools/list", {}, 2)["tools"]] == ["search_history"]
+        tools = {t["name"]: t for t in call("tools/list", {}, 2)["tools"]}
+        assert set(tools) == {"search_history", "read_shared_clip"}
+        assert tools["search_history"]["inputSchema"]["required"] == ["query"]
+
+        def tool(name, error=False, **args):
+            result = call("tools/call", dict(name=name, arguments=args), 100)
+            assert bool(result.get("isError")) == error, result
+            if not error:
+                return json.loads(result["content"][0]["text"])
+
+        def page(clip, **args):
+            return tool("read_shared_clip", id=clip, **args)
+
         def read(i, query=""):
             result = call("tools/call",dict(name="search_history",arguments={"query":query}),i)
             return [row["body"] for row in json.loads(result["content"][0]["text"])]
         assert read(3) == []
+        assert page(2) is None
         db.execute("INSERT INTO settings VALUES ('mcp','on')")
         db.commit()
         assert read(4) == ["public"]
+        assert page(2)["body"] == "public"
+        assert page(1) is None and page(99) is None
         db.execute("UPDATE clips SET shared=0")
         db.commit()
         assert read(5) == []
+        assert page(2) is None
         db.executescript("""
         ALTER TABLE clips ADD COLUMN share_until INTEGER NOT NULL DEFAULT 0;
         UPDATE clips SET share_until=unixepoch()+CASE id WHEN 2 THEN 900 ELSE -1 END;
@@ -52,10 +68,12 @@ with tempfile.TemporaryDirectory() as tmp:
         db.execute("UPDATE clips SET share_until=unixepoch()")
         db.commit()
         assert read(7) == []
+        assert page(2) is None
         db.execute("UPDATE clips SET share_until=unixepoch()+900")
         db.execute("INSERT INTO images VALUES(1, X'00')")
         db.commit()
         assert read(8) == ["public"]
+        assert page(1) is None
         db.execute("UPDATE settings SET value='off'")
         db.commit()
         assert read(9) == []
@@ -79,6 +97,50 @@ with tempfile.TemporaryDirectory() as tmp:
         assert read(16, "#Été @昨天 résumé") == ["Résumé 100%_日程"]
         assert read(17, "#Été @today résumé") == []
         assert read(18, "#Été @7d résumé") == ["Résumé 100%_日程"]
+        body = "记录🌙\r\n" * 750 + "Résumé 知返" + "尾" * 90
+        db.execute("INSERT INTO clips VALUES(7,?,'项目',0,1,unixepoch(),0)", (body,))
+        db.commit()
+        full = tool("search_history", query="", limit=1)
+        assert len(full) == 1 and full[0]["body"] == body and "offset" not in full[0]
+        short, = tool("search_history", query="#项目 résumé", preview_chars=32)
+        start = short["offset"]
+        assert start > 0 and short["body"] == body[start:start + 32]
+        assert "Résumé" in short["body"] and short["next_offset"] == start + 32
+        assert short["total_chars"] == len(body)
+        exact, = tool("search_history", query="#项目 résumé", preview_chars=6)
+        assert exact["body"] == "Résumé"
+        first, = tool("search_history", query="#项目", preview_chars=3)
+        assert first["offset"] == 0 and first["body"] == "记录🌙"
+        parts = []
+        offset = 0
+        while offset is not None:
+            item = page(7, offset=offset, length=301)
+            assert item["offset"] == offset and item["total_chars"] == len(body)
+            assert item["body"] == body[offset:offset + 301]
+            parts.append(item["body"])
+            offset = item["next_offset"]
+        assert "".join(parts) == body
+        assert page(7, offset=999999)["body"] == ""
+        for bad in (0, 4097):
+            tool("search_history", error=True, query="", preview_chars=bad)
+            page(7, error=True, length=bad)
+        for bad in (0, 21):
+            tool("search_history", error=True, query="", limit=bad)
+        db.execute("UPDATE clips SET shared=0 WHERE id=7")
+        db.commit()
+        assert page(7, offset=first["next_offset"]) is None
+        db.executescript("""
+        INSERT INTO settings VALUES('retention','7');
+        UPDATE clips SET shared=1,created=unixepoch()-8*86400 WHERE id=7;
+        """)
+        assert page(7) is None
+        db.execute("UPDATE clips SET favorite=1 WHERE id=7")
+        db.commit()
+        assert page(7, length=3)["body"] == "记录🌙"
+        db.execute("UPDATE settings SET value='off' WHERE key='mcp'")
+        db.commit()
+        assert page(7, offset=3) is None
+        print("MCP excerpts, Unicode paging, limits, revocation, retention and disable OK")
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         print("MCP stdio permissions OK")
