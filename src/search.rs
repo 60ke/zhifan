@@ -1,6 +1,7 @@
 // UI searches return ordered keys. Only visible cards fetch their previews.
 use super::{Clip, History};
 use anyhow::Result;
+use chrono::NaiveDate;
 use regex::{Regex, RegexBuilder};
 use rusqlite::{Connection, functions::FunctionFlags};
 use std::{path::Path, sync::Weak};
@@ -39,14 +40,25 @@ impl Search {
         (tags, phrase)
     }
 
-    fn parts(&self) -> (Vec<&str>, &str) {
-        let (tags, mut phrase) = self.tag_prefix();
-        // Escape just the leading hash of a literal phrase, e.g. a color value.
-        if phrase.starts_with(r"\#") {
-            phrase = &phrase[1..];
+    /// Keep the day visible in the query. A shortcut never becomes a
+    /// rolling filter when the window is reopened after midnight.
+    pub fn toggle_day(&self, day: NaiveDate) -> String {
+        let (tags, rest) = self.tag_prefix();
+        let (dates, phrase) = Dates::split(rest);
+        let mut words: Vec<_> = tags.into_iter().map(|tag| format!("#{tag}")).collect();
+        if dates != Some(Dates(day, day)) {
+            words.push(format!("@{day}"));
+        } else if phrase.starts_with('#') || Dates::split(phrase).0.is_some() {
+            // Removing the first date must not promote literal text to a filter.
+            words.push(format!(r"\{phrase}"));
+            return words.join(" ");
         }
-        (tags, phrase)
+        if !phrase.is_empty() {
+            words.push(phrase.to_owned());
+        }
+        words.join(" ")
     }
+
     pub fn run(&self, path: &Path, alive: Weak<()>) -> Result<Vec<i64>> {
         Ok(self.run_with_matcher(path, alive)?.0)
     }
@@ -83,8 +95,13 @@ impl Search {
     }
 
     pub fn compile(&self) -> Result<Matcher> {
-        let (tags, phrase) = self.parts();
+        let (tags, rest) = self.tag_prefix();
+        let (dates, mut phrase) = Dates::split(rest);
+        if phrase.starts_with(r"\#") || phrase.starts_with(r"\@") {
+            phrase = &phrase[1..];
+        }
         Ok(Matcher {
+            dates,
             tags: tags.into_iter().map(literal).collect::<Result<_>>()?,
             phrase: (!phrase.is_empty()).then(|| literal(phrase)).transpose()?,
         })
@@ -103,8 +120,41 @@ pub(crate) fn literal(text: &str) -> Result<Regex> {
         .build()?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Dates(NaiveDate, NaiveDate);
+
+impl Dates {
+    fn split(input: &str) -> (Option<Self>, &str) {
+        let end = input.find(char::is_whitespace).unwrap_or(input.len());
+        let Some(token) = input[..end].strip_prefix('@') else {
+            return (None, input);
+        };
+        let (first, last) = token.split_once("..").unwrap_or((token, token));
+        let parse = |s: &str| {
+            let day = s.parse::<NaiveDate>().ok()?;
+            (s.len() == 10 && day.to_string() == s).then_some(day)
+        };
+        match (parse(first), parse(last)) {
+            (Some(a), Some(b)) => (Some(Self(a, b)), input[end..].trim_start()),
+            _ => (None, input),
+        }
+    }
+
+    fn constrain(self, sql: &mut String) {
+        let Self(first, last) = self;
+        // Bound the index scan before checking exact calendar days using
+        // the same SQLite localtime conversion as the displayed timestamps.
+        // Only validated calendar values and computed integers enter SQL.
+        let midnight = |day: NaiveDate| day.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        let low = midnight(first) - 86400;
+        let high = midnight(last) + 2 * 86400;
+        sql.push_str(&format!(" AND created >= {low} AND created < {high} AND date(created,'unixepoch','localtime') BETWEEN '{first}' AND '{last}'"));
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Matcher {
+    dates: Option<Dates>,
     tags: Vec<Regex>,
     phrase: Option<Regex>,
 }
@@ -123,6 +173,9 @@ impl Matcher {
     // Each background search and MCP request owns its read connection.
     // Keep permission checks and LIMIT in the calling SQL statement.
     pub(super) fn append_condition(self, conn: &Connection, sql: &mut String) -> Result<()> {
+        if let Some(dates) = self.dates {
+            dates.constrain(sql);
+        }
         if self.tags.is_empty() && self.phrase.is_none() {
             return Ok(());
         }
@@ -224,6 +277,66 @@ impl History {
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Instant};
+
+    #[test]
+    fn local_calendar_boundaries_and_shared_dates() -> Result<()> {
+        // Run in TZ=America/New_York as well to exercise 23 and 25 hour days.
+        let h = History::open(Connection::open_in_memory()?)?;
+        h.set("mcp", "on")?;
+        for (day, next) in [("2024-03-10", "2024-03-11"), ("2024-11-03", "2024-11-04")] {
+            let mut ids = vec![];
+            for (date, delta) in [(day, -1), (day, 0), (next, -1), (next, 0)] {
+                let id = h.save(None, "Work note", "产品")?;
+                h.0.execute(
+                    "UPDATE clips SET created=unixepoch(?1,'utc')+?2 WHERE id=?3",
+                    rusqlite::params![date, delta, id],
+                )?;
+                ids.push(id);
+            }
+            h.grant(&h.review(ids[1])?, crate::sharing::Term::Hour)?;
+            let query = format!("#产品 @{day} work");
+            let matched = h.list(&query, false)?;
+            assert_eq!(
+                matched.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [ids[2], ids[1]]
+            );
+            let shared = h.shared_query(&query)?;
+            assert_eq!(shared.len(), 1);
+            assert_eq!(shared[0].id, ids[1]);
+            assert_eq!(h.list(&format!("@{day}..{next}"), false)?.len(), 3);
+            assert!(h.list(&format!("@{next}..{day}"), false)?.is_empty());
+            assert!(h.list(&format!("@{day}"), true)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn day_shortcuts_preserve_literal_queries_and_tags() -> Result<()> {
+        let day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+        let toggle = |q: &str| {
+            Search {
+                text: q.into(),
+                ..Default::default()
+            }
+            .toggle_day(day)
+        };
+        for text in [
+            "",
+            r"#设计 \@2024-03-06",
+            "#客户 #设计 搜索 内容",
+            "@2023-02-29",
+            "@home",
+        ] {
+            assert_eq!(toggle(&toggle(text)), text);
+        }
+        assert_eq!(toggle("#设计 @2024-02-29 #色值"), r"#设计 \#色值");
+        assert_eq!(toggle("@2024-02-29 @2024-03-06"), r"\@2024-03-06");
+        let h = History::open(Connection::open_in_memory()?)?;
+        h.save(None, "@2024-03-06 @2023-02-29", "")?;
+        assert_eq!(h.list(r"\@2024-03-06", false)?.len(), 1);
+        assert_eq!(h.list("@2023-02-29", false)?.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn combinations_preserve_literal_text_and_full_body() {

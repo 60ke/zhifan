@@ -69,6 +69,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert read(10, "#ÉTÉ #客户 RÉSUMÉ 100%_") == ["Résumé 100%_日程"]
         assert read(11, "#ÉTÉ #客户 .*") == []
         assert read(12, "#ÉTÉ #供应商") == []
+        db.execute("UPDATE clips SET created=unixepoch('2025-03-01 12:00','utc') WHERE id>=3")
+        db.commit()
+        assert read(13, "#客户 #Été @2025-03-01 résumé") == ["Résumé 100%_日程"]
+        assert read(14, "#Été @2025-02-28..2025-03-01 résumé") == ["Résumé 100%_日程"]
+        assert read(15, "@2025-03-02 résumé") == []
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         print("MCP stdio permissions OK")

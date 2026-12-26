@@ -146,12 +146,19 @@ cargo run --locked
 
 | 输入 | 匹配范围 |
 | --- | --- |
+| `@2026-04-03` | 本地时间 4 月 3 日全天的记录 |
+| `#设计 @2026-04-01..2026-04-03 登录页` | 4 月 1 日至 3 日（含首尾两天）带有「设计」标签且匹配「登录页」的记录 |
+| `\@2026-04-03` | 查找正文或标签里写出的日期字符串，包含开头的 @ |
 | `#设计 #客户 登录页` | 同时包含两个完整标签，且正文或标签里含有「登录页」 |
 | `#ÉTÉ résumé` | 可匹配标签「Été」和正文「Résumé」 |
 | `\#ffaa00` | 以井号开头的颜色值。直接输入 `#ffaa00` 会查找标签 |
 | `100%_safe`、`[a.*]` | 按原字符匹配，不会当作通配符或正则表达式 |
 
-查询忽略大小写，使用 Unicode 简单大小写折叠。重音符号仍有区别。开头最多识别 16 个标签，其余部分作为连续关键词。命中预览不改变原文。
+在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
+
+日期以卡片显示的本地时间为准。先写标签，再写日期，最后写关键词，各部分用空格分开。仅识别完整有效的年月日或闭区间。无效日期按普通文字查找，起始日期晚于结束日期时没有匹配项。
+
+查询忽略大小写，使用 Unicode 简单大小写折叠。重音符号仍有区别。开头最多识别 16 个标签和一个可选日期条件，其余部分作为连续关键词。命中预览不改变原文。
 
 ### 大容量历史记录
 
@@ -231,6 +238,8 @@ zhifan --import "$HOME/pasto-export.json"
 | / 或 Ctrl+F | 列表中聚焦搜索框 |
 | 方向键、Home、End | 移动选择、最新、最早 |
 | Page Up、Page Down | 按当前窗口能完整显示的卡片数或行数翻页，支持多选模式 |
+| Ctrl+D、Ctrl+Shift+D | 列表中切换今天或昨天的日期筛选 |
+| Ctrl+J | 在当前结果中按序号定位 |
 | Ctrl+H | 从快捷面板打开全部历史，带入当前搜索词 |
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
@@ -287,6 +296,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan

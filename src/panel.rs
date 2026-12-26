@@ -173,7 +173,7 @@ impl Panel {
     fn search_field(query: String, w: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let search = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder("搜索剪贴板 · #标签 关键词")
+                .placeholder("搜索 · #标签 @日期 关键词")
                 .default_value(query)
         });
         cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
@@ -1533,6 +1533,26 @@ impl Render for Panel {
                     return;
                 }
                 if !p.focus.is_focused(w) || p.editing.is_some() {
+                    return;
+                }
+                if key == "d"
+                    && (mods.control || mods.platform)
+                    && !mods.alt
+                    && !e.is_held
+                    && p.preview.is_none()
+                    && p.selection.mode == Mode::Off
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    let today = chrono::Local::now().date_naive();
+                    let day = if mods.shift {
+                        today.pred_opt().unwrap_or(today)
+                    } else {
+                        today
+                    };
+                    let query = p.criteria.toggle_day(day);
+                    p.search = Self::search_field(query, w, cx);
+                    p.search_changed(w, cx);
                     return;
                 }
                 if key == "j"
