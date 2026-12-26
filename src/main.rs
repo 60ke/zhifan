@@ -338,19 +338,36 @@ fn open(
 enum ArchiveAction {
     Import,
     Export,
+    Recoverable,
     Verify,
 }
 
 fn archive(action: ArchiveAction, path: &std::path::Path) -> anyhow::Result<String> {
     if action == ArchiveAction::Verify {
         let r = zhifan::archive::verify(path)?;
+        let status = if r.omitted == 0 {
+            "校验通过".into()
+        } else {
+            format!("部分备份 · 原库遗漏 {} 张图片", r.omitted)
+        };
         return Ok(format!(
-            "校验通过 · 文本 {} 条，图片 {} 张，文件内重复 {} 条，跳过 {} 条",
+            "{status} · 文本 {} 条，图片 {} 张，文件内重复 {} 条，跳过 {} 条",
             r.added - r.images,
             r.images,
             r.duplicates,
             r.skipped
         ));
+    }
+    if action == ArchiveAction::Recoverable {
+        let db = History::reader(&zhifan::path()?)?;
+        let (count, omitted) = db.export_recoverable(path)?;
+        return Ok(match omitted.first() {
+            None => format!("已导出 {count} 条，未跳过图片"),
+            Some(id) => format!(
+                "部分备份 · 已导出 {count} 条，跳过 {} 张图片，首个本地 ID {id}，完整清单见文件末尾",
+                omitted.len()
+            ),
+        });
     }
     let db = History::open(rusqlite::Connection::open(zhifan::path()?)?)?;
     if action == ArchiveAction::Import {
@@ -367,6 +384,7 @@ fn main() -> anyhow::Result<()> {
         .and_then(|s| s.to_str())
         .and_then(|s| match s {
             "--verify" => Some(ArchiveAction::Verify),
+            "--export-recoverable" => Some(ArchiveAction::Recoverable),
             "--export" => Some(ArchiveAction::Export),
             "--import" => Some(ArchiveAction::Import),
             _ => None,

@@ -149,6 +149,40 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--export", invalid, False)
     assert not invalid.exists()
 
+    # Explicit recovery is read-only, includes healthy PNG bytes and records
+    # omissions without leaking their labels or inventing text-only copies.
+    with sqlite3.connect(data / "zhifan/history.db") as db:
+        damaged = db.execute("select id from images").fetchone()[0]
+        db.execute("UPDATE clips SET body='private caption',favorite=1 WHERE id=?", (damaged,))
+        broken = db.execute("INSERT INTO clips(body) VALUES('second broken')").lastrowid
+        db.execute("INSERT INTO images VALUES(?,?)", (broken, b"bad"))
+        healthy = db.execute("INSERT INTO clips(body) VALUES('healthy')").lastrowid
+        db.execute("INSERT INTO images VALUES(?,?)", (healthy, png))
+    db_path = data / "zhifan/history.db"
+    before = db_path.read_bytes()
+    partial = root / "partial.json"
+    report = run("--export-recoverable", partial)
+    assert "部分备份" in report and "已导出 3 条" in report and "跳过 2 张" in report, report
+    saved = partial.read_bytes()
+    assert not partial.stat().st_mode & 0o077
+    assert set(json.loads(saved)["omittedPngIds"]) == {damaged, broken}
+    assert b"private caption" not in saved and b"second broken" not in saved
+    run("--export-recoverable", partial, False)
+    assert saved == partial.read_bytes()
+    assert before == db_path.read_bytes()
+    assert "部分备份" in run("--verify", partial)
+    data = root / "recovered"
+    assert "原库遗漏 2 张" in run("--import", partial)
+    assert "重复 3" in run("--import", partial)
+    with sqlite3.connect(data / "zhifan/history.db") as db:
+        assert db.execute("select count(*),sum(shared) from clips").fetchone() == (3, 0)
+        assert db.execute("select png from images").fetchall() == [(png,)]
+        db.execute("DELETE FROM clips WHERE id NOT IN (SELECT id FROM images)")
+        db.execute("UPDATE images SET png=?", (png[:33],))
+    run("--export-recoverable", invalid, False)
+    assert not invalid.exists()
+    print("Explicit partial backup, intact original, omission report and recovery OK")
+
     data = root / "long-id"
     source.write_text(json.dumps({"format": "pasto-linux-1", "items": [
         {"id": "x" * 128, "createdAt": 700, "plainText": "migrated"}

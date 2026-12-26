@@ -13,6 +13,7 @@ struct Drag {
 pub(super) struct Seek {
     drag: Option<Drag>,
     pub number: Option<String>,
+    by_id: bool,
 }
 
 fn index(x: f32, width: f32, count: usize) -> Option<usize> {
@@ -30,6 +31,14 @@ fn parse(value: &str, count: usize) -> Option<usize> {
         .ok()?
         .checked_sub(1)
         .filter(|&i| i < count)
+}
+
+fn resolve(value: &str, by_id: bool, ids: &[i64]) -> Option<usize> {
+    if !by_id {
+        return parse(value, ids.len());
+    }
+    let id = value.parse::<i64>().ok()?;
+    ids.iter().position(|v| *v == id)
 }
 
 impl Seek {
@@ -92,11 +101,12 @@ impl Panel {
         } else if let Some(value) = &mut self.seek.number {
             match key {
                 "escape" => self.seek.clear(),
+                "i" => self.seek.by_id = !self.seek.by_id,
                 "backspace" => {
                     value.pop();
                 }
                 "enter" => {
-                    if let Some(i) = parse(value, self.ids.len()) {
+                    if let Some(i) = resolve(value, self.seek.by_id, &self.ids) {
                         self.seek.clear();
                         self.center_on(i);
                     }
@@ -111,7 +121,7 @@ impl Panel {
     }
 
     pub fn number_bar(&self, value: &str, accent: u32, card: u32, cx: &Context<Self>) -> Div {
-        let allowed = parse(value, self.ids.len()).is_some();
+        let allowed = resolve(value, self.seek.by_id, &self.ids).is_some();
         let button = |label: &'static str, key: &'static str| {
             div()
                 .px_2()
@@ -130,7 +140,11 @@ impl Panel {
                 )
         };
         let prompt = if value.is_empty() {
-            "输入序号".into()
+            if self.seek.by_id {
+                "输入本地 ID".into()
+            } else {
+                "输入序号".into()
+            }
         } else {
             format!("{value}▏")
         };
@@ -140,6 +154,14 @@ impl Panel {
             .gap_2()
             .text_size(px(13.))
             .child(button("取消", "escape"))
+            .child(button(
+                if self.seek.by_id {
+                    "按序号"
+                } else {
+                    "按 ID"
+                },
+                "i",
+            ))
             .child(
                 div()
                     .flex_1()
@@ -152,11 +174,19 @@ impl Panel {
                     .text_color(rgb(accent))
                     .child(prompt),
             )
-            .child(format!("1 – {}", self.ids.len()));
+            .child(if self.seek.by_id {
+                "本地 ID".to_owned()
+            } else {
+                format!("1 – {}", self.ids.len())
+            });
         if allowed {
             row = row.child(button("跳转 ↵", "enter"));
         } else if !value.is_empty() {
-            row = row.child("超出范围");
+            row = row.child(if self.seek.by_id {
+                "当前无匹配"
+            } else {
+                "超出范围"
+            });
         }
         row
     }
@@ -265,7 +295,16 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{index, parse};
+    use super::{index, parse, resolve};
+    #[test]
+    fn stable_ids_are_distinct_from_positions() {
+        let ids = [42, 8, 1];
+        assert_eq!(resolve("1", false, &ids), Some(0));
+        assert_eq!(resolve("1", true, &ids), Some(2));
+        assert_eq!(resolve("42", true, &ids), Some(0));
+        assert_eq!(resolve("8", true, &[42, 1]), None);
+        assert_eq!(resolve("99999999999999999999", true, &ids), None);
+    }
     #[test]
     fn both_ends_and_intermediate_positions() {
         assert_eq!(index(-20., 164., 100000), Some(0));

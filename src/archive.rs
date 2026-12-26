@@ -23,6 +23,8 @@ struct Archive {
     items: Vec<Item>,
     #[serde(default)]
     pinboards: Vec<Board>,
+    #[serde(default, rename = "omittedPngIds")]
+    omitted: Vec<i64>,
 }
 #[derive(Deserialize)]
 struct Board {
@@ -52,9 +54,13 @@ pub struct Report {
     pub images: usize,
     pub duplicates: usize,
     pub skipped: usize,
+    pub omitted: usize,
 }
 impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.omitted != 0 {
+            write!(f, "部分备份 · 原库遗漏 {} 张图片 · ", self.omitted)?;
+        }
         write!(
             f,
             "新增 {} 条，重复 {} 条，跳过 {} 条",
@@ -75,7 +81,10 @@ fn read(path: &Path) -> Result<Archive> {
     ensure!(bytes.len() as u64 <= MAX_BYTES, "备份文件过大");
     let archive: Archive = serde_json::from_slice(&bytes)
         .map_err(|e| anyhow::anyhow!("无效备份，行 {} 列 {}", e.line(), e.column()))?;
-    ensure!(archive.items.len() <= MAX_ITEMS, "记录数超过 10 万条");
+    ensure!(
+        archive.items.len() + archive.omitted.len() <= MAX_ITEMS,
+        "记录数超过 10 万条"
+    );
     ensure!(
         matches!(
             archive.format.as_deref(),
@@ -101,6 +110,16 @@ fn decode(value: &str, limit: usize) -> Result<Vec<u8>> {
 
 impl History {
     pub fn export_archive(&self, path: &Path) -> Result<usize> {
+        Ok(self.write_archive(path, false)?.0)
+    }
+
+    /// Explicit recovery only. Never downgrade an image caption to a text clip.
+    pub fn export_recoverable(&self, path: &Path) -> Result<(usize, Vec<i64>)> {
+        self.write_archive(path, true)
+    }
+
+    fn write_archive(&self, path: &Path, skip_invalid_png: bool) -> Result<(usize, Vec<i64>)> {
+        let mut omitted = Vec::new();
         let parent = path
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
@@ -110,11 +129,24 @@ impl History {
         {
             let mut writer = BufWriter::new(temp.as_file_mut());
             writer.write_all(br#"{"format":"zhifan-1","items":["#)?;
-            let mut stmt=self.0.prepare("SELECT a.origin,c.created,c.body,c.tags,c.favorite,i.png FROM clips c
-              JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id ORDER BY c.created,c.ordinal,c.id")?;
+            let mut stmt=self.0.prepare("SELECT a.origin,c.created,c.body,c.tags,c.favorite,i.png,c.id FROM clips c
+              LEFT JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id ORDER BY c.created,c.ordinal,c.id")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                ensure!(count < MAX_ITEMS, "记录数超过 10 万条");
+                ensure!(count + omitted.len() < MAX_ITEMS, "记录数超过 10 万条");
+                let id: i64 = row.get(6)?;
+                let png = row.get_ref(5)?.as_blob_or_null()?;
+                if let Some(data) = png
+                    && let Err(error) = validate_png(data)
+                {
+                    if !skip_invalid_png {
+                        return Err(error).with_context(|| {
+                            format!("本地 ID {id} 的 PNG 无效，可选择跳过坏图导出")
+                        });
+                    }
+                    omitted.push(id);
+                    continue;
+                }
                 let mut item = Item {
                     id: row.get(0)?,
                     created_at: Some(row.get::<_, i64>(1)? as f64),
@@ -123,16 +155,14 @@ impl History {
                     favorite: row.get(4)?,
                     ..Default::default()
                 };
-                ensure!(valid_id(&item.id, true), "第 {} 条标识无效", count + 1);
+                ensure!(valid_id(&item.id, true), "本地 ID {id} 的标识无效");
                 ensure!(
                     (0..253402300800_i64).contains(&row.get::<_, i64>(1)?),
-                    "第 {} 条创建时间无效",
-                    count + 1
+                    "本地 ID {id} 的创建时间无效"
                 );
                 super::checked_tags(item.plain_text.as_deref().unwrap_or_default(), &item.tags)
-                    .with_context(|| format!("第 {} 条文本或标签无效", count + 1))?;
-                if let Some(png) = row.get::<_, Option<Vec<u8>>>(5)? {
-                    validate_png(&png).with_context(|| format!("第 {} 条 PNG 无效", count + 1))?;
+                    .with_context(|| format!("本地 ID {id} 的文本或标签无效"))?;
+                if let Some(png) = png {
                     item.payloads
                         .insert("image/png".into(), STANDARD.encode(png));
                 }
@@ -147,13 +177,26 @@ impl History {
                     "备份超过 256 MiB"
                 );
             }
-            writer.write_all(b"]}")?;
+            ensure!(
+                count > 0 || omitted.is_empty(),
+                "全部图片均无法导出，未创建空备份"
+            );
+            writer.write_all(b"]")?;
+            if !omitted.is_empty() {
+                writer.write_all(br#","omittedPngIds":"#)?;
+                serde_json::to_writer(&mut writer, &omitted)?;
+            }
+            writer.write_all(b"}")?;
             writer.flush()?;
+            ensure!(
+                writer.get_ref().metadata()?.len() <= MAX_BYTES,
+                "备份超过 256 MiB"
+            );
         }
         temp.as_file().sync_all()?;
         temp.persist_noclobber(path)
             .context("无法保存，请使用未占用的新文件名")?;
-        Ok(count)
+        Ok((count, omitted))
     }
 
     pub fn import_archive(&self, path: &Path) -> Result<Report> {
@@ -178,7 +221,10 @@ fn process(archive: Archive, target: Option<&History>) -> Result<Report> {
         .map(|b| (b.id, b.name))
         .collect();
     let mut seen = HashSet::new();
-    let mut report = Report::default();
+    let mut report = Report {
+        omitted: archive.omitted.len(),
+        ..Report::default()
+    };
     for (index, item) in archive.items.into_iter().enumerate() {
         if item.is_deleted || (item.is_in_history == Some(false) && item.boards.is_empty()) {
             report.skipped += 1;

@@ -567,7 +567,8 @@ impl Panel {
                         .child(label("本地备份"))
                         .child(link("导入 JSON", Archive(ArchiveAction::Import)))
                         .child(link("导出 JSON", Archive(ArchiveAction::Export)))
-                        .child(link("校验备份", Archive(ArchiveAction::Verify))),
+                        .child(link("校验备份", Archive(ArchiveAction::Verify)))
+                        .child(link("跳过坏图导出", Archive(ArchiveAction::Recoverable))),
                 )
                 .child(help(
                     "备份为明文，包含正文、图片、标签和收藏，不包含设置、草稿和共享授权。",

@@ -1245,7 +1245,8 @@ impl Panel {
         if self.archiving {
             return;
         }
-        let input = (action != ArchiveAction::Export).then(|| {
+        let saving = matches!(action, ArchiveAction::Export | ArchiveAction::Recoverable);
+        let input = (!saving).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
@@ -1260,11 +1261,16 @@ impl Panel {
                 ),
             })
         });
-        let output = (action == ArchiveAction::Export).then(|| {
+        let output = saving.then(|| {
             let home = directories::BaseDirs::new()
                 .map(|d| d.home_dir().to_owned())
                 .unwrap_or_default();
-            cx.prompt_for_new_path(&home, Some("zhifan-history.json"))
+            let filename = if action == ArchiveAction::Recoverable {
+                "zhifan-recoverable.json"
+            } else {
+                "zhifan-history.json"
+            };
+            cx.prompt_for_new_path(&home, Some(filename))
         });
         self.archiving = true;
         self.message = "请选择文件".into();

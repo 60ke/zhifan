@@ -249,6 +249,19 @@ zhifan --import "$HOME/pasto-export.json"
 - 通过记录标识去重，重复导入不覆盖本地修改。单个归档上限 256 MiB、10 万条记录。错误或超限会回滚本次导入。原有保留期限对导入数据同样生效，导入旧记录前请检查保留设置。
 - 已验证旧版 Linux 导出、macOS 格式样本和知返备份回读。尚未在 macOS 上直接测试。
 
+#### 遇到损坏的旧图片
+
+普通导出会停止并报告首张无效 PNG 的本地 ID。需要先备份其余记录时，在设置中选择[「跳过坏图导出」](design/runtime-recoverable.png)，或使用以下命令。
+
+```sh
+zhifan --export-recoverable "$HOME/zhifan-recoverable.json"
+zhifan --verify "$HOME/zhifan-recoverable.json"
+```
+
+- 该操作只读原库，另存到新文件。无法通过 PNG 校验的整条记录（包括说明和标签）留在原库。文本、标签、文件写入或容量错误仍会中止导出。如果所有记录都是坏图，不会生成空备份。
+- 部分备份的 JSON 末尾有 `omittedPngIds` 数组，列出原库中被跳过的本地 ID。校验和导入时会显示遗漏数量。此清单不会在目标库中生成占位记录。
+- 在**原库**的列表按 `Ctrl+J`，点击「按 ID」或按 `I`，输入本地 ID 后按回车定位。只在当前结果中查找，未命中时可清除筛选重试。导入另一台设备后本地 ID 可能不同。
+
 ### 构建 Debian 包
 
 在 Debian 13 上安装构建依赖、Python 3.11+、desktop-file-utils、binutils 和 dpkg，运行 `packaging/deb.sh debug` 构建开发包或 `packaging/deb.sh release` 构建优化包。输出在 Cargo 目标目录。安装包包含应用、桌面菜单入口、B0 矢量图标和说明，不开启自动记录。运行需要可用的 Vulkan 驱动。
@@ -264,7 +277,7 @@ zhifan --import "$HOME/pasto-export.json"
 | Ctrl+D、Ctrl+Shift+D | 列表中切换今天或昨天的日期筛选 |
 | F、Shift+F | 收藏、取消收藏，适用于列表、预览和批量选择 |
 | Ctrl+Shift+F | 在列表中切换全部与收藏，保留搜索条件 |
-| Ctrl+J | 在当前结果中按序号定位 |
+| Ctrl+J | 在当前结果中按序号定位，按 I 切换为本地 ID |
 | Ctrl+H | 从快捷面板打开全部历史，保留筛选和选中记录 |
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |

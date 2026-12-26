@@ -95,6 +95,15 @@ def check(path):
     key("Return")
     expect("marker card 17")
     print("Counter click, filtered bounds and correction OK")
+    jump("i1")  # ID 1 exists but is outside the current search
+    key("Return")
+    expect("marker card 17")
+    key("Escape")
+    jump("i80003")
+    expect("marker card 17")
+    key("Return")
+    expect("marker card 80000")
+    print("Local ID jump respects current scope and does not copy OK")
 
 
 if __name__ == "__main__":
