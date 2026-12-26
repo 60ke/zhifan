@@ -98,14 +98,10 @@ impl Search {
             );
             params.push(serde_json::to_string(rows.as_ref())?);
         }
-        if self.favorites {
-            sql.push_str(" AND favorite=1");
-        }
         sql.push_str(match self.filter {
-            Filter::All => "",
+            Filter::All | Filter::Tagged => "",
             Filter::Text => " AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
             Filter::Images => " AND EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
-            Filter::Tagged => " AND tags<>''",
             Filter::Shared => " AND (shared=1 OR share_until>unixepoch())",
         });
         matcher.clone().append_condition(conn, &mut sql)?;
@@ -122,6 +118,8 @@ impl Search {
             phrase = &phrase[1..];
         }
         Ok(Matcher {
+            favorite: self.favorites.then_some(true),
+            tagged: (self.filter == Filter::Tagged).then_some(true),
             dates,
             tags: tags.into_iter().map(literal).collect::<Result<_>>()?,
             phrase: (!phrase.is_empty()).then(|| literal(phrase)).transpose()?,
@@ -199,12 +197,21 @@ impl Dates {
 
 #[derive(Default, Clone)]
 pub struct Matcher {
+    favorite: Option<bool>,
+    tagged: Option<bool>,
     dates: Option<Dates>,
     tags: Vec<Regex>,
     phrase: Option<Regex>,
 }
 
 impl Matcher {
+    /// Omitted fields leave the corresponding state unrestricted.
+    pub fn with_metadata(mut self, favorite: Option<bool>, tagged: Option<bool>) -> Self {
+        self.favorite = favorite;
+        self.tagged = tagged;
+        self
+    }
+
     fn matches(&self, body: &str, tags: &str) -> bool {
         self.tags.iter().all(|term| {
             tags.split_whitespace()
@@ -218,6 +225,20 @@ impl Matcher {
     // Each background search and MCP request owns its read connection.
     // Keep permission checks and LIMIT in the calling SQL statement.
     pub(super) fn append_condition(self, conn: &Connection, sql: &mut String) -> Result<()> {
+        if let Some(favorite) = self.favorite {
+            sql.push_str(if favorite {
+                " AND favorite=1"
+            } else {
+                " AND favorite=0"
+            });
+        }
+        if let Some(tagged) = self.tagged {
+            sql.push_str(if tagged {
+                " AND tags<>''"
+            } else {
+                " AND tags=''"
+            });
+        }
         if let Some(dates) = self.dates {
             dates.constrain(sql);
         }
@@ -647,6 +668,35 @@ mod tests {
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].id, color);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_metadata_filters_never_replace_grants() -> Result<()> {
+        let h = History::open(Connection::open_in_memory()?)?;
+        h.set("mcp", "on")?;
+        let shared = h.save(None, "shared", "项目")?;
+        let private = h.save(None, "private", "项目")?;
+        h.set_favorite(shared, true)?;
+        h.set_favorite(private, true)?;
+        h.grant(&h.review(shared)?, crate::sharing::Term::Hour)?;
+        let query = || {
+            let matcher = Search {
+                text: "#项目".into(),
+                favorites: true,
+                filter: Filter::Tagged,
+                ..Default::default()
+            }
+            .compile()?;
+            h.shared_results(matcher, 1)
+        };
+        assert_eq!(query()?[0].id, shared);
+        h.set_favorite(shared, false)?;
+        assert!(query()?.is_empty());
+        h.set_favorite(shared, true)?;
+        assert_eq!(query()?[0].id, shared);
+        h.save(Some(shared), "shared", "项目 新标签")?;
+        assert!(query()?.is_empty());
         Ok(())
     }
 

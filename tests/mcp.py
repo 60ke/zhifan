@@ -56,6 +56,9 @@ with tempfile.TemporaryDirectory() as tmp:
         db.commit()
         assert read(4) == ["public"]
         assert page(2)["body"] == "public"
+        assert tool("search_history", query="", favorite=True) == []
+        assert tool("search_history", query="", tagged=False) == []
+        assert [c["id"] for c in tool("search_history", query="", favorite=False, tagged=True)] == [2]
         assert page(1) is None and page(99) is None
         # A database predating both timed grants and promotion order.
         db.execute("INSERT INTO clips VALUES(8,'legacy','tag',0,1,0)")
@@ -206,6 +209,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [c["id"] for c in last["items"]] == order[35:]
         assert last["next_cursor"] is None
         assert results()["items"][0]["id"] == 200
+        # The only favorites lie beyond the unfiltered first page. Revoked,
+        # expired and image records also carry the flag and must stay hidden.
+        db.executemany("UPDATE clips SET favorite=1 WHERE id=?",
+                       [(i,) for i in order[20:23] + order[37:42]])
+        db.executemany("INSERT INTO clips VALUES(?,?, '',?,1,?,0,0)",
+                       [(201, "记录 A", 1, now), (202, "记录 B", 0, now)])
+        db.commit()
+        selected = results(favorite=True, tagged=True, limit=2, preview_chars=2)
+        assert [c["id"] for c in selected["items"]] == order[37:39]
+        assert all(c["body"] == "记录" for c in selected["items"])
+        assert results(tagged=False)["items"] == []
+        db.execute("UPDATE clips SET favorite=0 WHERE id=?", (order[39],))
+        db.commit()
+        remaining = results(selected["next_cursor"], favorite=True, tagged=True)
+        assert [c["id"] for c in remaining["items"]] == order[40:42]
+        assert remaining["next_cursor"] is None
+        assert [c["id"] for c in tool("search_history", query="记录", tagged=False)] == [202, 201]
+        for state, wanted in [(True, 201), (False, 202)]:
+            found = tool("search_history", query="记录", favorite=state, tagged=False)
+            assert [c["id"] for c in found] == [wanted]
+        print("MCP favorites and tag presence filter before limits, respect grants and track edits")
         for invalid in ("bad", "[1,2]", "[1,2,3,4]", "[1,2,null]", " " * 81):
             assert "Invalid cursor" in tool("search_history", error=True, query="", cursor=invalid)
         db.execute("UPDATE settings SET value='off' WHERE key='mcp'")

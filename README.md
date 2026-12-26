@@ -414,8 +414,10 @@ X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启�
 | --- | --- | --- |
 | `search_history` | `{"query":"#设计 登录页","limit":3,"preview_chars":240}` | 最多 3 条，每条正文最多 240 个字符，优先展示首次命中处。仅命中标签时从开头截取。 |
 | `search_history` | `{"query":"#设计","cursor":"","limit":10,"preview_chars":120}` | 返回第一页的 `items` 和续查位置 `next_cursor`。 |
+| `search_history` | `{"query":"@7d","favorite":true,"tagged":false}` | 最近 7 天内已收藏、尚未添加标签的共享文本。 |
 | `read_shared_clip` | `{"id":42,"offset":0,"length":1024}` | 将 42 替换为搜索返回的 ID。返回该记录从头开始的最多 1024 个字符。 |
 
+- `favorite` 为 `true` 时只查收藏，为 `false` 时只查未收藏。`tagged` 为 `true` 时只查有标签的记录，为 `false` 时只查无标签的记录。省略某项就不限该状态。两项可与关键词、日期、精确标签组合，先筛选再分页。收藏和添加标签都不会自动授权。
 - 省略 `cursor` 时仍返回原来的数组。要翻页，首次传入空字符串，保持查询条件不变，将响应中的 `next_cursor` 字符串原样传给下次请求的 `cursor`，直到 `next_cursor` 为 `null`。它用于查找更早的记录。单条长文本仍用 `read_shared_clip` 的 `offset` 续读。
 - 每页按最新记录在前的顺序独立查询，不保存结果快照。游标只标记位置，不能授予访问权限。已撤销、已过期的记录不会出现在后续页面。新记录或被置顶到游标之前的记录需要从第一页重新查找。
 - `limit` 取 1 至 20，默认 20。`preview_chars` 和 `length` 取 1 至 4096。省略 `preview_chars` 时沿用原来的全文搜索响应。分段读取默认从 0 开始，每次 2048 个字符。
