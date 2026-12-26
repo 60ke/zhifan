@@ -3488,17 +3488,8 @@ impl Render for Panel {
                             ..Default::default()
                         };
                         let tags = || {
-                            let mut labels = String::new();
-                            let mut highlights = Vec::new();
-                            for tag in r.tags.split_whitespace() {
-                                let start = labels.len();
-                                labels.push('#');
-                                labels.push_str(tag);
-                                if self.matcher.tag_matches(tag) {
-                                    highlights.push((start..labels.len(), hit));
-                                }
-                                labels.push(' ');
-                            }
+                            let (labels, ranges) = self.matcher.card_tags(&r.tags);
+                            let highlights = ranges.into_iter().map(|range| (range, hit));
                             div()
                                 .text_color(rgb(accent))
                                 .text_size(px(12.))

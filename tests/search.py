@@ -165,7 +165,7 @@ def check_images(panel, path):
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "zhifan" / "history.db"
     path.parent.mkdir()
-    mixed = "片段" * 400 + "Résumé [A.*] 🏔️"
+    mixed = "片段" * 400 + "\r\n" * 8 + "Résumé [A.*] 🏔️"
     oldest = "原始记录" * 200 + "needle"
     with sqlite3.connect(path) as db:
         db.executescript("""
@@ -175,7 +175,7 @@ with tempfile.TemporaryDirectory() as tmp:
         """)
         db.execute("UPDATE clips SET body=?,tags='UX client' WHERE id=1", [oldest])
         db.execute("UPDATE clips SET body='need',tags='UX' WHERE id=2")
-        db.execute("UPDATE clips SET body=?,tags='客户 Été' WHERE id=3", [mixed])
+        db.execute("UPDATE clips SET body=?,tags='收藏 重要 灵感 项目 调研 原型 调整 客户 Été' WHERE id=3", [mixed])
         db.execute("UPDATE clips SET body=?,tags='客户 Été稿' WHERE id=4", [mixed+" partial"])
         db.executemany("UPDATE clips SET body=? WHERE id=?",
                        [("marker first", 60000), ("marker middle", 50000),
@@ -232,7 +232,19 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["xclip", "-selection", "clipboard", "-in"],
                        input="#ÉTÉ #客户 RÉSUMÉ [a.*]".encode(), check=True)
         key("Control_L", "v")
-        time.sleep(0.75)
+        # On the default light panel the first line and the start of the tag
+        # strip should both show accent highlights, even after eight CRLFs.
+        deadline = time.monotonic() + 5
+        def highlights(y):
+            pixels = panel.get_image(26, y, 140, 42, X.ZPixmap, 0xFFFFFFFF).data
+            return sum(pixels.count(bytes.fromhex(c)) for c in ("f6dac3", "f6d9c2"))
+
+        while time.monotonic() < deadline:
+            if highlights(90) > 250 and highlights(228) > 200:
+                break
+            time.sleep(0.08)
+        else:
+            raise AssertionError("body or tag highlight outside the visible card")
         key("Return")
         expect_clip(mixed)
         print("Unicode mixed tag/phrase search and full original text OK")

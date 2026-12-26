@@ -247,11 +247,49 @@ impl Matcher {
             .collect()
     }
 
-    pub fn tag_matches(&self, tag: &str) -> bool {
+    fn exact_tag(&self, tag: &str) -> bool {
         self.tags
             .iter()
             .any(|re| re.find(tag).is_some_and(|m| m.range() == (0..tag.len())))
-            || self.phrase.as_ref().is_some_and(|re| re.is_match(tag))
+    }
+
+    pub fn tag_matches(&self, tag: &str) -> bool {
+        self.exact_tag(tag) || self.phrase.as_ref().is_some_and(|re| re.is_match(tag))
+    }
+
+    /// Build presentation labels only. A literal phrase can span several
+    /// adjacent tags, so match the stored string before inserting '#' marks.
+    pub fn card_tags(&self, tags: &str) -> (String, Vec<std::ops::Range<usize>>) {
+        let mut labels = String::new();
+        let mut ranges = Vec::new();
+        let mut others = String::new();
+        let mut hits = self
+            .phrase
+            .iter()
+            .flat_map(|re| re.find_iter(tags))
+            .peekable();
+        let mut offset = 0;
+        for tag in tags.split_whitespace() {
+            let start = offset + tags[offset..].find(tag).unwrap();
+            offset = start + tag.len();
+            while hits.peek().is_some_and(|m| m.end() <= start) {
+                hits.next();
+            }
+            let matches = hits.peek().is_some_and(|m| m.start() < offset) || self.exact_tag(tag);
+            let dest = if matches { &mut labels } else { &mut others };
+            let from = dest.len();
+            dest.push('#');
+            dest.push_str(tag);
+            if matches {
+                ranges.push(from..dest.len());
+            }
+            dest.push(' ');
+        }
+        if labels.is_empty() {
+            return (others, ranges);
+        }
+        labels.push_str(&others);
+        (labels, ranges)
     }
 
     pub fn preview(&self, history: &History, id: i64) -> Result<Clip> {
@@ -264,17 +302,18 @@ impl Matcher {
         let mut clip = stmt.query_row((id, self.phrase.is_some()), Clip::from_row)?;
         if let Some(re) = &self.phrase {
             let offset = re.find(&clip.body).map_or(0, |m| m.start());
-            let start = clip.body[..offset]
-                .char_indices()
-                .rev()
-                .nth(13)
-                .map_or(0, |(i, _)| i);
-            // A short prefix usually fits the history row. Avoid replacing
-            // just one or two characters with an ellipsis.
-            if start > 0
-                && (clip.body[..offset].chars().nth(27).is_some()
-                    || clip.body[..offset].contains('\n'))
-            {
+            let prefix = &clip.body[..offset];
+            // A few blank lines can hide the match even on a short card.
+            // Bound the backwards scan, including for 256 KiB clips.
+            let context = prefix.char_indices().rev().nth(13).map_or(0, |(i, _)| i);
+            let start = if let Some(index) = prefix[context..].rfind(['\r', '\n']) {
+                context + index + 1
+            } else if prefix.chars().nth(27).is_some() || prefix.contains(['\r', '\n']) {
+                context
+            } else {
+                0
+            };
+            if start > 0 {
                 clip.body = std::iter::once('…')
                     .chain(clip.body[start..].chars().take(299))
                     .collect();
@@ -516,6 +555,10 @@ mod tests {
         }
         .compile()?;
         assert!(matcher.tag_matches("été") && !matcher.tag_matches("été稿"));
+        let (labels, marks) = matcher.card_tags("été稿 été");
+        assert_eq!(labels, "#été #été稿 ");
+        assert_eq!(marks.len(), 1);
+        assert_eq!(&labels[marks[0].clone()], "#été");
         let text = &results[0].body;
         assert!(text.starts_with('…'));
         let hits = matcher.highlights(text);
@@ -528,6 +571,48 @@ mod tests {
         assert_eq!(shared[0].body, body);
         assert_eq!(shared[0].id, id);
         assert!(db.shared_query("#ÉTÉ #设计 RÉSUMÉ [a.abc]")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn cards_reveal_multiline_hits_without_changing_copied_text() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        let q = Search {
+            text: "#设计 résumé".into(),
+            ..Default::default()
+        }
+        .compile()?;
+        for prefix in ["\n", "注释\r\n\r\n", "多行\r", &"数据\n".repeat(400)] {
+            let body = format!("{prefix}客户 Résumé\n{}", "尾".repeat(400));
+            let id = db.save(None, &body, "项目 其他 设计")?;
+            let card = q.preview(&db, id)?;
+            assert!(card.body.starts_with("…客户 Résumé"));
+            assert_eq!(card.body.chars().count(), 300);
+            assert_eq!(&card.body[q.highlights(&card.body)[0].clone()], "Résumé");
+            assert_eq!(db.body(id)?, body);
+            assert_eq!(card.tags, "项目 其他 设计");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tag_only_hits_move_forward_as_a_group() -> Result<()> {
+        let tags = "前缀 Rust 颜色 客户 ÉTÉ 设计 尾";
+        let q = Search {
+            text: "#设计 客户 été".into(),
+            ..Default::default()
+        }
+        .compile()?;
+        assert!(q.matches("hello", tags));
+        let (labels, ranges) = q.card_tags(tags);
+        assert_eq!(labels, "#客户 #ÉTÉ #设计 #前缀 #Rust #颜色 #尾 ");
+        assert_eq!(
+            ranges.into_iter().map(|r| &labels[r]).collect::<Vec<_>>(),
+            ["#客户", "#ÉTÉ", "#设计"]
+        );
+        let (labels, ranges) = Matcher::default().card_tags(tags);
+        assert_eq!(labels, "#前缀 #Rust #颜色 #客户 #ÉTÉ #设计 #尾 ");
+        assert!(ranges.is_empty());
         Ok(())
     }
 
