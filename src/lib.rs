@@ -347,10 +347,18 @@ impl History {
     }
 
     pub fn shared_text(id: i64) -> Result<Option<String>> {
+        Ok(Self::shared_content(id)?.map(|(body, _)| body))
+    }
+
+    // Read both fields from the very same authorized snapshot.
+    pub fn shared_content(id: i64) -> Result<Option<(String, String)>> {
         use rusqlite::OptionalExtension;
         let db = Self::reader(&path()?)?;
-        let sql = format!("SELECT body {} AND clips.id=?", db.shared_scope()?);
-        Ok(db.0.query_row(&sql, [id], |row| row.get(0)).optional()?)
+        let sql = format!("SELECT body,tags {} AND clips.id=?", db.shared_scope()?);
+        Ok(db
+            .0
+            .query_row(&sql, [id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
     }
 
     pub fn shared_limited(matcher: search::Matcher, limit: usize) -> Result<Vec<Clip>> {

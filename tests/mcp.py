@@ -40,8 +40,9 @@ with tempfile.TemporaryDirectory() as tmp:
         def tool(name, error=False, **args):
             result = call("tools/call", dict(name=name, arguments=args), 100)
             assert bool(result.get("isError")) == error, result
-            if not error:
-                return json.loads(result["content"][0]["text"])
+            if error:
+                return result["content"][0]["text"]
+            return json.loads(result["content"][0]["text"])
 
         def page(clip, **args):
             return tool("read_shared_clip", id=clip, **args)
@@ -111,10 +112,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert exact["body"] == "Résumé"
         first, = tool("search_history", query="#项目", preview_chars=3)
         assert first["offset"] == 0 and first["body"] == "记录🌙"
+        version = first["version"]
+        assert version and version == short["version"] == exact["version"]
         parts = []
         offset = 0
         while offset is not None:
-            item = page(7, offset=offset, length=301)
+            item = page(7, offset=offset, length=301, version=version)
+            assert item["version"] == version
             assert item["offset"] == offset and item["total_chars"] == len(body)
             assert item["body"] == body[offset:offset + 301]
             parts.append(item["body"])
@@ -129,6 +133,25 @@ with tempfile.TemporaryDirectory() as tmp:
         db.execute("UPDATE clips SET shared=0 WHERE id=7")
         db.commit()
         assert page(7, offset=first["next_offset"]) is None
+        assert page(7, offset=3, version=version) is None
+        assert page(7, offset=3, version="unrelated") is None
+
+        # Regrant an equal-length replacement. An old cursor must not expose
+        # even the next few characters or silently mix two documents.
+        replacement = body.replace("记录", "替换")
+        db.execute("UPDATE clips SET body=?, shared=1 WHERE id=7", (replacement,))
+        db.commit()
+        error = page(7, offset=3, version=version, error=True)
+        assert "Clip changed" in error and "替换" not in error
+        current = page(7, length=10)
+        assert current["version"] != version and current["body"] == replacement[:10]
+        db.execute("UPDATE clips SET tags='new' WHERE id=7")
+        db.commit()
+        assert "Clip changed" in page(7, version=current["version"], error=True)
+        db.execute("UPDATE clips SET body=?, tags='项目' WHERE id=7", (body,))
+        db.commit()
+        assert page(7, length=3, version=version)["body"] == "记录🌙"
+        print("MCP version checks reject mixed pages and preserve legacy reads")
         db.executescript("""
         INSERT INTO settings VALUES('retention','7');
         UPDATE clips SET shared=1,created=unixepoch()-8*86400 WHERE id=7;
