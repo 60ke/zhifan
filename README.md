@@ -132,6 +132,12 @@ cargo run --locked
 
 列表在后台检索排序后的记录编号，按需读取可见卡片。输入新查询时取消上一轮检索。搜索长文本时，卡片展示命中位置附近的片段，复制与编辑仍使用全文。列表使用最长边 512 像素的缩略图，离开可见区域后释放纹理。按 Space 预览原图，复制仍使用原始 PNG。
 
+### 文本预览
+
+在快捷面板或历史窗口中选中搜索结果，按 Space 打开[文本预览](design/runtime-reader.png)。知返会滚动到正文第一处命中并选中原文。按 F3 到下一处，Shift+F3 到上一处，首尾循环。只有标签命中时，从正文开头显示，不显示命中计数。
+
+用鼠标拖选文字，按 Ctrl+C 或点击「复制选区」即可复制片段，窗口保持打开。Ctrl+A 可选中全文。选区为空时不会覆盖剪贴板。按 Enter 或点击「复制全文」则沿用整条记录的复制与粘贴设置。两种操作都使用打开预览时的原文，保留大小写与换行。如其他窗口已修改同一条记录，返回列表重开预览可读取新内容。
+
 ### 图片预览
 
 在快捷面板或历史窗口中选中图片，按 Space 打开[原图预览](design/runtime-viewer.png)。阅读长截图时按 W 从顶部开始，滚轮上下浏览，按住 Shift 滚动可横移，也可以拖动图片。按住 Ctrl 或 ⌘ 滚动可围绕指针缩放。双击可在原始像素和适应窗口之间切换。
@@ -193,6 +199,9 @@ zhifan --import "$HOME/pasto-export.json"
 | Tab、Shift+Tab | 在设置中向后或向前移动焦点，按空格或回车操作 |
 | Ctrl+Tab、Ctrl+Shift+Tab | 在紧凑设置中切换外观、记录、数据、共享四个分页 |
 | Space | 预览全文或图片，再按返回 |
+| F3、Shift+F3 | 文本预览中选中下一处、上一处命中 |
+| Ctrl+A、Ctrl+C（macOS 也可用 ⌘A、⌘C） | 文本预览中全选、复制选区 |
+| ↑、↓、Page Up、Page Down、Home、End | 文本预览中滚动、翻页、跳到开头或结尾 |
 | 0、W、1 | 图片预览中适应窗口、适应宽度、按屏幕物理像素 1∶1 显示 |
 | +、− | 图片预览中放大、缩小 |
 | 方向键、Page Up、Page Down、Home、End | 图片预览中平移、翻页、跳到顶部或底部 |
@@ -240,6 +249,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 # 在隔离的 1920×1080、24 位色深 Xvfb 中
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target/debug/zhifan x11

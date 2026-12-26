@@ -1,5 +1,6 @@
 mod picker;
 mod pictures;
+mod reader;
 mod selection;
 mod settings;
 mod viewer;
@@ -53,6 +54,7 @@ enum Command {
     Jump(usize),
     Preview(i64),
     Zoom(viewer::Zoom),
+    Read(reader::Action),
     Filter(Kind),
 }
 
@@ -119,7 +121,7 @@ pub struct Panel {
     realign: bool,
     starred: bool,
     filter: Kind,
-    preview: Option<(i64, String, bool)>,
+    preview: Option<(i64, reader::Reader, bool)>,
     span: f32,
     settings: bool,
     section: settings::Tab,
@@ -894,7 +896,14 @@ impl Panel {
                     model.update(cx, |m, cx| m.output.write(&image, cx))?;
                     Content::Png(image)
                 } else {
-                    let body = db.body(id)?;
+                    // Another window can edit the row while the user reads.
+                    // Copy exactly what preview displays, just like a selection.
+                    let body = match &self.preview {
+                        Some((shown, reader, false)) if *shown == id => {
+                            reader.full_text().to_owned()
+                        }
+                        _ => db.body(id)?,
+                    };
                     cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
                     Content::Text(body)
                 };
@@ -1067,13 +1076,35 @@ impl Panel {
                 self.refresh(w, cx);
                 return Ok(());
             }
+            Read(action) => {
+                if let Some((_, reader, false)) = &mut self.preview {
+                    if action == reader::Action::Copy {
+                        let selected = reader.selected();
+                        if selected.is_empty() {
+                            self.message = "请先选择文字".into();
+                        } else {
+                            let text = selected.to_owned();
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            model.update(cx, |m, _| m.last = Some(Content::Text(text)));
+                            self.message = "已复制选区".into();
+                        }
+                    } else {
+                        reader.act(action);
+                    }
+                }
+                return Ok(());
+            }
             Zoom(action) => {
                 self.images.viewer.change(action);
                 return Ok(());
             }
             Preview(id) => {
                 self.images.viewer = viewer::Viewer::default();
-                self.preview = Some((id, db.body(id)?, db.is_image(id)?));
+                self.preview = Some((
+                    id,
+                    reader::Reader::new(db.body(id)?, &self.matcher),
+                    db.is_image(id)?,
+                ));
                 return Ok(());
             }
             Back => {
@@ -1479,6 +1510,12 @@ impl Render for Panel {
                     return;
                 }
                 if let Some((id, _, image)) = &p.preview {
+                    if !*image && let Some(action) = reader::Reader::key(key, mods) {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        p.trigger(Read(action), w, cx);
+                        return;
+                    }
                     if *image
                         && !mods.alt
                         && !mods.control
@@ -1728,12 +1765,12 @@ impl Render for Panel {
             self.images.close_preview(w);
         }
         let filtered = self.criteria != Search::default();
-        if let Some((id, body, image)) = &self.preview {
+        if let Some((id, body, image)) = &mut self.preview {
             let mut bar = line()
                 .flex_wrap()
                 .child(btn("‹ 返回", Back))
                 .child(btn("编辑", Edit(*id, false)))
-                .child(btn("复制", Copy(*id)))
+                .child(btn(if *image { "复制" } else { "复制全文" }, Copy(*id)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
             if *image {
                 use viewer::Zoom::*;
@@ -1754,6 +1791,20 @@ impl Render for Panel {
                             self.images.viewer.mode()
                         ),
                     ));
+                }
+            } else {
+                use reader::Action;
+                bar = bar.child(btn("复制选区", Read(Action::Copy)));
+                if let Some(count) = body.counter() {
+                    bar = bar
+                        .child(btn("上一处", Read(Action::Previous)))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(accent))
+                                .child(count),
+                        )
+                        .child(btn("下一处", Read(Action::Next)));
                 }
             }
             if !msg.is_empty() {
@@ -1776,11 +1827,7 @@ impl Render for Panel {
                 }
                 .into_any_element()
             } else {
-                content
-                    .id("full-text")
-                    .overflow_y_scroll()
-                    .child(body.clone())
-                    .into_any_element()
+                body.render(content, accent, w, cx).into_any_element()
             });
         }
         if self.settings {

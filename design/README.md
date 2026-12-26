@@ -4,6 +4,8 @@
 
 ## 历史窗口实测
 
+[雾白文本预览](runtime-reader.png)展示了在长文中搜索 MCP 后的第一处命中。按 F3 切换到下一处，按 Ctrl+C 复制选区，按 Enter 复制全文。
+
 [浮岛图片预览](runtime-viewer.png)展示了 B0 图标原稿。按 W 从长图顶部开始阅读，按 1 查看原始像素，按 0 返回全图。
 
 [雾白双栏设置](runtime-settings.png) · [夜航紧凑设置](runtime-settings-compact.png) · [浮岛侧栏键盘焦点](runtime-settings-keys.png) · [旧版双窗口停靠设置](runtime-dock.png) · [单行列表](runtime-history.png) · [正文与标签高亮](runtime-matches.png) · [浏览标签](runtime-tags.png) · [多选整理](runtime-selection.png) · [删除前核对](runtime-delete-review.png) · [MCP 全文确认与限时共享](runtime-share.png)
