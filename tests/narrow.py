@@ -28,7 +28,7 @@ def check(path):
     expect("one")
     key("Return")
     expect("card 2")
-    click(history, 270, 93)  # tag library
+    click(history, 304, 93)  # tag library
     time.sleep(0.4)
     for char in ("t", "e", "s", "t", "Return"):
         key(char)

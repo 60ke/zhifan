@@ -52,7 +52,7 @@ def check(path):
     time.sleep(1.4)
     key("Return")
     assert clip() == b"three"
-    click(history, 376, 60)
+    click(history, 429, 54)
     time.sleep(0.35)
     click(history, 135, 170)
     assert clip() == b"three"

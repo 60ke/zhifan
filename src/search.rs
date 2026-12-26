@@ -13,6 +13,7 @@ pub enum Filter {
     Text,
     Images,
     Tagged,
+    Untagged,
     Shared,
 }
 
@@ -99,7 +100,7 @@ impl Search {
             params.push(serde_json::to_string(rows.as_ref())?);
         }
         sql.push_str(match self.filter {
-            Filter::All | Filter::Tagged => "",
+            Filter::All | Filter::Tagged | Filter::Untagged => "",
             Filter::Text => " AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
             Filter::Images => " AND EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)",
             Filter::Shared => " AND (shared=1 OR share_until>unixepoch())",
@@ -119,7 +120,11 @@ impl Search {
         }
         Ok(Matcher {
             favorite: self.favorites.then_some(true),
-            tagged: (self.filter == Filter::Tagged).then_some(true),
+            tagged: match self.filter {
+                Filter::Tagged => Some(true),
+                Filter::Untagged => Some(false),
+                _ => None,
+            },
             dates,
             tags: tags.into_iter().map(literal).collect::<Result<_>>()?,
             phrase: (!phrase.is_empty()).then(|| literal(phrase)).transpose()?,
@@ -722,6 +727,7 @@ mod tests {
             (Filter::Text, vec![b, a]),
             (Filter::Images, vec![c]),
             (Filter::Tagged, vec![c, b]),
+            (Filter::Untagged, vec![a]),
             (Filter::Shared, vec![a]),
         ] {
             let mut q = Search {

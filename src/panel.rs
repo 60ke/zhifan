@@ -21,12 +21,13 @@ use zhifan::{
     sharing::{Review, Term},
 };
 
-const TYPES: [(&str, Kind); 5] = [
+const TYPES: [(&str, Kind); 6] = [
     ("所有类型", Kind::All),
     ("文本", Kind::Text),
     ("图片", Kind::Images),
     ("有标签", Kind::Tagged),
     ("已共享", Kind::Shared),
+    ("无标签", Kind::Untagged),
 ];
 
 enum Dismissal {
@@ -3279,7 +3280,7 @@ impl Render for Panel {
             |label: &str, action| btn(label, action).when(narrow, |s| s.px_1().text_size(px(12.)));
         let single_line = self.history && !compact;
         let extra_undo_row =
-            self.undo.is_some() && self.selection.mode == Mode::Off && width < 600.;
+            self.undo.is_some() && self.selection.mode == Mode::Off && width < 740.;
         // Wrapped actions, undo and status text all affect the vertical viewport.
         // Only estimate until GPUI has measured the list for the first time.
         let span = if vertical {
@@ -3649,12 +3650,15 @@ impl Render for Panel {
             }
             root = root.child(
                 line()
+                    .when(narrow, |s| s.gap(px(2.)))
                     .when(!extra_undo_row, |s| s.children(undo_button()))
                     .child(control("多选", Manage(Bulk::Start)).text_color(rgb(accent)))
                     .children(types.into_iter().map(|(name, kind)| {
-                        control(name, Filter(kind)).when(kind == self.filter, |s| {
-                            s.bg(rgb(card)).text_color(rgb(accent))
-                        })
+                        control(name, Filter(kind))
+                            .when(width < 560., |s| s.px_1())
+                            .when(kind == self.filter, |s| {
+                                s.bg(rgb(card)).text_color(rgb(accent))
+                            })
                     }))
                     .child(
                         control(

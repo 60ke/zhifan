@@ -61,7 +61,7 @@ def check(path):
     focus(history)
     key("Escape")
     key("Home")
-    click(history, 451, 60)  # Quick panel in the history list
+    click(history, 498, 54)  # Quick panel in the history list
     focus(dock)
     key("Control_L", "c")
     expect("row 1")
