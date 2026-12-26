@@ -394,13 +394,19 @@ impl Matcher {
     }
 
     pub fn preview(&self, history: &History, id: i64) -> Result<Clip> {
+        Ok(self.card(history, id)?.0)
+    }
+
+    pub fn card(&self, history: &History, id: i64) -> Result<(Clip, String)> {
         let mut stmt=history.0.prepare_cached(
             "SELECT id, CASE WHEN ?2 THEN body ELSE substr(body,1,300) END,
               tags,favorite,(shared=1 OR share_until>unixepoch()),strftime('%m-%d %H:%M',created,'unixepoch','localtime'),
               EXISTS(SELECT 1 FROM images WHERE images.id=clips.id),
-              CASE WHEN share_until>unixepoch() THEN strftime('%H:%M',share_until,'unixepoch','localtime') END
-             FROM clips WHERE id=?1")?;
-        let mut clip = stmt.query_row((id, self.phrase.is_some()), Clip::from_row)?;
+              CASE WHEN share_until>unixepoch() THEN strftime('%H:%M',share_until,'unixepoch','localtime') END, a.origin
+             FROM clips JOIN archive_ids a ON a.clip_id=clips.id WHERE id=?1")?;
+        let (mut clip, origin) = stmt.query_row((id, self.phrase.is_some()), |r| {
+            Ok((Clip::from_row(r)?, r.get(8)?))
+        })?;
         if let Some(re) = &self.phrase {
             let offset = re.find(&clip.body).map_or(0, |m| m.start());
             let prefix = &clip.body[..offset];
@@ -423,7 +429,7 @@ impl Matcher {
                 clip.body.shrink_to_fit();
             }
         }
-        Ok(clip)
+        Ok((clip, origin))
     }
 }
 

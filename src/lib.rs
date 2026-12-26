@@ -264,6 +264,23 @@ impl History {
     pub fn duplicate(&self, source: i64, body: &str, tags: &str) -> Result<i64> {
         self.copy_edit(&self.begin_edit(source)?, body, tags)
     }
+    pub fn same_clip(&self, id: i64, origin: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT 1 FROM archive_ids WHERE clip_id=? AND origin=?")?
+            .exists(params![id, origin])?)
+    }
+
+    // Bind the background PNG read to the card that requested it, including
+    // the gap between dispatch and the worker opening its SQLite connection.
+    pub fn card_png(&self, id: i64, origin: &str) -> Result<Vec<u8>> {
+        let tx = self.0.unchecked_transaction()?;
+        ensure!(self.same_clip(id, origin)?, "图片记录已替换，请重新选择");
+        let bytes = self.png(id)?;
+        tx.commit()?;
+        Ok(bytes)
+    }
+
     pub fn png(&self, id: i64) -> Result<Vec<u8>> {
         // Check the length in SQLite before materializing a legacy blob in memory.
         let bytes: Option<Vec<u8>> = self.0.query_row(

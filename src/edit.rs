@@ -85,6 +85,15 @@ impl History {
         )?)
     }
 
+    pub fn card_content(&self, id: i64, expected: Option<&str>) -> Result<(String, bool, String)> {
+        let row = self.begin_edit(id)?;
+        ensure!(
+            expected.is_none_or(|origin| origin == row.origin),
+            "记录已替换，请重新选择"
+        );
+        Ok((row.body, row.image, row.origin))
+    }
+
     pub fn begin_edit(&self, id: i64) -> Result<Snapshot> {
         self.0
             .query_row(
@@ -222,6 +231,27 @@ impl History {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn displayed_card_rejects_reused_id_during_text_and_png_reads() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        let id = db.save(None, "initial", "")?;
+        let matcher = crate::search::Search::default().compile()?;
+        let (_, origin) = matcher.card(&db, id)?;
+        db.save(Some(id), "edited", "")?;
+        assert_eq!(db.card_content(id, Some(&origin))?.0, "edited");
+        db.delete(id)?;
+        db.0.execute("INSERT INTO clips(id,body) VALUES(?,'replacement')", [id])?;
+        let png = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
+        db.attach_png(id, png)?;
+        assert!(!db.same_clip(id, &origin)?);
+        assert!(db.card_content(id, Some(&origin)).is_err());
+        assert!(db.card_png(id, &origin).is_err());
+        let (_, fresh) = matcher.card(&db, id)?;
+        assert!(db.card_content(id, Some(&fresh))?.1);
+        assert_eq!(db.card_png(id, &fresh)?, png);
+        Ok(())
+    }
 
     #[test]
     fn tag_menu_tracks_origin_and_labels_only() -> Result<()> {

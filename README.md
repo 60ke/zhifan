@@ -247,7 +247,7 @@ Alt+1 至 Alt+9 从中心位于视口内的第一条记录开始编号。横向�
 
 在快捷面板或历史窗口按空格打开[预览](design/runtime-preview-navigation.png)。使用「上一条」「下一条」或 Alt+← / Alt+→ 在当前结果内切换文本和图片，到达首尾会停下。切换记录不会改写剪贴板。每次打开图片都从适应窗口开始。
 
-按 Esc 或空格返回列表，选中刚才查看的记录。预览期间收到新内容，序号随列表更新，正在看的记录保持不变。如果另一窗口删除了这条记录或更改内容使其不再匹配，刷新时会退出预览。请先按方向键或点击记录重新选择，避免按回车误复制相邻内容。
+按 Esc 或空格返回列表，选中刚才查看的记录。预览期间收到新内容，序号随列表更新，正在看的记录保持不变。如果另一窗口删除了这条记录或更改内容使其不再匹配，刷新时会退出预览。请先按方向键或点击记录重新选择，避免按回车误复制相邻内容。即使新记录沿用了刚删除的本地编号，快捷面板和历史窗口也会取消原选择。复制列表文本、打开预览和后台读取 PNG 时都会核对卡片身份。
 
 ### 文本预览
 
@@ -488,6 +488,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/caption.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_navigation.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_copy.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/copy_identity.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/list_copy.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/x11_capture.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/debug/zhifan

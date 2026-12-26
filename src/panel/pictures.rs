@@ -38,7 +38,7 @@ pub(super) struct Pictures {
     thumbnails: HashMap<i64, Option<Arc<RenderImage>>>,
     full: Option<(i64, FullPhoto)>,
     pub viewer: Viewer,
-    pub list_copy: Option<gpui::Task<()>>,
+    pub list_copy: Option<(i64, gpui::Task<()>)>,
     pub pending_copy: Option<(super::Command, std::time::Instant)>,
     loading: Option<Loading>,
     pub checking: Option<gpui::Task<()>>,
@@ -148,6 +148,7 @@ impl Pictures {
     pub fn request(
         &mut self,
         id: i64,
+        origin: &str,
         full: bool,
         path: &Path,
         w: &mut Window,
@@ -175,13 +176,14 @@ impl Pictures {
             cancelled: cancelled.clone(),
         });
         let path = path.to_owned();
+        let origin = origin.to_owned();
         cx.spawn_in(w, async move |weak, cx| {
             let image = cx
                 .background_spawn(async move {
                     let keep = || !cancelled.load(Ordering::Relaxed);
                     anyhow::ensure!(keep(), "图片请求已取消");
                     let history = zhifan::History::reader(&path)?;
-                    let bytes = history.png(id)?;
+                    let bytes = history.card_png(id, &origin)?;
                     drop(history);
                     let (original, pixels) = decode_while(bytes, full, keep)?;
                     anyhow::ensure!(keep(), "图片请求已取消");
@@ -260,8 +262,13 @@ pub(super) struct Candidate {
 
 impl Pictures {
     pub fn invalidate(&mut self, id: i64, w: &mut Window) {
-        self.pending_copy = None;
-        self.list_copy = None;
+        if matches!(self.pending_copy, Some((super::Command::Copy(clip) | super::Command::CopyOnly(clip), _)) if clip == id)
+        {
+            self.pending_copy = None;
+        }
+        if self.list_copy.as_ref().is_some_and(|(clip, _)| *clip == id) {
+            self.list_copy = None;
+        }
         if let Some(job) = &self.loading
             && job.id == id
         {
@@ -289,16 +296,17 @@ impl Panel {
     pub(super) fn copy_list_image(
         &mut self,
         id: i64,
+        origin: String,
         dismiss: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = self.model.read(cx).db_path.clone();
-        self.images.list_copy = Some(cx.spawn_in(w, async move |weak, cx| {
+        let copy = cx.spawn_in(w, async move |weak, cx| {
             let result = cx
                 .background_spawn(async move {
                     let db = zhifan::History::reader(&path)?;
-                    super::Content::png(db.png(id)?)
+                    super::Content::png(db.card_png(id, &origin)?)
                 })
                 .await;
             let _ = weak.update_in(cx, |p, w, cx| {
@@ -322,7 +330,8 @@ impl Panel {
                     Err(err) => p.message = format!("未复制 · {err}"),
                 }
             });
-        }));
+        });
+        self.images.list_copy = Some((id, copy));
     }
 
     pub(super) fn choose_image_backup(&mut self, id: i64, cx: &mut Context<Self>) {

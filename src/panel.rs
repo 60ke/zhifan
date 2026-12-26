@@ -324,6 +324,7 @@ pub struct Panel {
     images: pictures::Pictures,
     ids: Vec<i64>,
     origins: Arc<zhifan::search::Origins>,
+    visible_origins: std::collections::HashMap<i64, String>,
     cards: std::collections::HashMap<i64, Clip>,
     criteria: Search,
     matcher: zhifan::search::Matcher,
@@ -539,6 +540,7 @@ impl Panel {
             images: Default::default(),
             ids: vec![],
             origins: Arc::default(),
+            visible_origins: Default::default(),
             cards: Default::default(),
             criteria: Search {
                 restored: view.criteria.restored,
@@ -1034,6 +1036,13 @@ impl Panel {
             self.hide(w)
         }
     }
+    fn card_origin(&self, id: i64) -> Option<&str> {
+        self.visible_origins
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| self.origins.get(id))
+    }
+
     fn active_clip(&self) -> Option<i64> {
         if self.location_missing || self.pending_location.is_some() {
             return None;
@@ -1379,8 +1388,32 @@ impl Panel {
                     Ok((ids, matcher, origins)) => {
                         p.matcher = matcher;
                         let previous_head = p.deferred_first.take();
+                        let focus_id = p
+                            .pending_location
+                            .as_ref()
+                            .map(|a| a.id)
+                            .or_else(|| p.ids.get(p.selected).copied())
+                            .or_else(|| previous_head.as_ref().map(|a| a.id));
+                        // The dock scans only numeric keys. Recheck the handful
+                        // of displayed cards, including a suspended preview.
+                        let db = &p.model.read(cx).db;
+                        let mut replaced = false;
+                        p.visible_origins.retain(|&id, origin| {
+                            let same = if p.history {
+                                origins.get(id) == Some(origin.as_str())
+                            } else {
+                                db.same_clip(id, origin).unwrap_or(false)
+                            };
+                            if !same {
+                                p.images.invalidate(id, w);
+                                replaced |= Some(id) == focus_id;
+                            }
+                            same
+                        });
                         if let Some(Anchor { id, fraction }) = p.pending_location.take() {
-                            if let Some(index) = ids.iter().position(|&v| v == id) {
+                            if let Some(index) =
+                                ids.iter().position(|&v| v == id).filter(|_| !replaced)
+                            {
                                 p.saved_id = None;
                                 if p.recent_restore
                                     .as_deref()
@@ -1412,7 +1445,7 @@ impl Panel {
                                 && !matches!(p.list_menu, Some(ListMenu::Tags { .. }))
                                 && p.preview.is_none()
                                 && p.editing.is_none();
-                            let located = ids.iter().position(|&i| i == id);
+                            let located = ids.iter().position(|&i| i == id).filter(|_| !replaced);
                             if located.is_none() && p.preview.is_some() {
                                 p.preview = None;
                                 p.location_missing = true;
@@ -1637,11 +1670,14 @@ impl Panel {
                             .map_err(|reason| anyhow::anyhow!("未复制 · {reason}"))?;
                         Content::Png(photo.original.clone())
                     }
-                    _ if db.is_image(id)? => {
-                        self.copy_list_image(id, matches!(a, Copy(_)), w, cx);
-                        return Ok(());
+                    _ => {
+                        let (body, image, origin) = db.card_content(id, self.card_origin(id))?;
+                        if image {
+                            self.copy_list_image(id, origin, matches!(a, Copy(_)), w, cx);
+                            return Ok(());
+                        }
+                        Content::Text(body)
                     }
-                    _ => Content::Text(db.body(id)?),
                 };
                 return self.finish_copy(content, matches!(a, Copy(_)), w, cx);
             }
@@ -1996,8 +2032,9 @@ impl Panel {
                 let index = self
                     .row_index(id)
                     .ok_or_else(|| anyhow::anyhow!("记录已不在当前列表"))?;
-                let reader = reader::Reader::new(db.body(id)?, &self.matcher);
-                let image = db.is_image(id)?;
+                let (body, image, origin) = db.card_content(id, self.card_origin(id))?;
+                self.visible_origins.insert(id, origin);
+                let reader = reader::Reader::new(body, &self.matcher);
                 self.jump(index);
                 self.offset = self.target;
                 self.last_frame = None;
@@ -3296,7 +3333,9 @@ impl Render for Panel {
                 .rounded_lg()
                 .p_2();
             return root.child(bar).child(if *mode == PreviewMode::Image {
-                self.images.request(*id, true, &m.db_path, w, cx);
+                if let Some(origin) = self.visible_origins.get(id) {
+                    self.images.request(*id, origin, true, &m.db_path, w, cx);
+                }
                 match self.images.full(*id) {
                     Some(Ok(image)) => content.child(self.images.viewer.render(image.clone(), cx)),
                     Some(Err(reason)) => content
@@ -3509,15 +3548,23 @@ impl Render for Panel {
         let destination =
             (self.target / self.step) as usize..((self.target + span) / self.step).ceil() as usize;
         self.cards.retain(|id, _| visible.contains(id));
+        // Keep the suspended selection through the empty frame on wake.
+        if !visible.is_empty() || self.searching.is_none() {
+            self.visible_origins.retain(|id, _| visible.contains(id));
+        }
         self.images.retain(visible, w);
         for (i, &id) in visible.iter().enumerate() {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.cards.entry(id)
-                && let Ok(card) = self.matcher.preview(&m.db, id)
+                && let Ok((card, origin)) = self.matcher.card(&m.db, id)
             {
+                self.visible_origins.insert(id, origin);
                 entry.insert(card);
             }
-            if destination.contains(&(start + i)) && self.cards.get(&id).is_some_and(|r| r.image) {
-                self.images.request(id, false, &m.db_path, w, cx);
+            if destination.contains(&(start + i))
+                && self.cards.get(&id).is_some_and(|r| r.image)
+                && let Some(origin) = self.visible_origins.get(&id)
+            {
+                self.images.request(id, origin, false, &m.db_path, w, cx);
             }
         }
         let position = if self.location_missing {
