@@ -145,6 +145,29 @@ impl ListMove {
 enum PendingView {
     Locate,
     Preview,
+    Body,
+    Tags,
+}
+
+impl PendingView {
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "l" => Some(Self::Locate),
+            "space" => Some(Self::Preview),
+            "e" => Some(Self::Body),
+            "t" => Some(Self::Tags),
+            _ => None,
+        }
+    }
+
+    fn command(self, id: i64) -> Command {
+        match self {
+            Self::Locate => Locate(id),
+            Self::Preview => Preview(id),
+            Self::Body => Edit(id, false),
+            Self::Tags => Edit(id, true),
+        }
+    }
 }
 
 // Input belongs to exactly one scan. Apply each step separately when the
@@ -1117,11 +1140,7 @@ impl Panel {
                     let id = p.ids[index];
                     if let Some(view) = task.view {
                         if p.focus.is_focused(w) {
-                            let action = match view {
-                                PendingView::Locate => Locate(id),
-                                PendingView::Preview => Preview(id),
-                            };
-                            p.trigger(action, w, cx);
+                            p.trigger(view.command(id), w, cx);
                         }
                     } else if let Some((pressed, focus)) = task.submit
                         && focus.is_focused(w)
@@ -1771,7 +1790,8 @@ impl Render for Panel {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
                 let movement = ListMove::from_key(key, ((p.span / p.step) as usize).max(1));
-                if (movement.is_some() || matches!(key, "l" | "space"))
+                let pending_view = PendingView::from_key(key);
+                if (movement.is_some() || pending_view.is_some())
                     && *mods == Modifiers::default()
                     && p.focus.is_focused(w)
                     && p.ids.is_empty()
@@ -1795,11 +1815,7 @@ impl Render for Panel {
                         task.moves.push(movement);
                         task.view = None;
                     } else if !e.is_held {
-                        task.view = Some(if key == "l" {
-                            PendingView::Locate
-                        } else {
-                            PendingView::Preview
-                        });
+                        task.view = pending_view;
                     }
                     return;
                 }
@@ -2025,6 +2041,7 @@ impl Render for Panel {
                         "space" => Back,
                         "enter" if *mods == Modifiers::default() => Copy(*id),
                         "e" => Edit(*id, false),
+                        "t" if *mods == Modifiers::default() => Edit(*id, true),
                         _ => return,
                     };
                     p.trigger(action, w, cx);
@@ -2462,6 +2479,7 @@ impl Render for Panel {
             }
             bar = bar
                 .child(btn("编辑", Edit(*id, false)))
+                .child(btn("标签", Edit(*id, true)))
                 .child(btn(if *image { "复制" } else { "复制全文" }, CopyOnly(*id)))
                 .when(filtered, |s| s.child(btn("定位", Locate(*id))));
             if *image {

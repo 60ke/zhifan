@@ -13,7 +13,7 @@ from dbus_next import Message, Variant
 from dbus_next.aio import MessageBus
 
 from batch import click, d, key
-from edit import focus
+from edit import focus, replace
 
 
 async def check(root):
@@ -62,12 +62,12 @@ async def check(root):
         focus(history)
         key("space")
         await asyncio.sleep(0.45)
-        click(history, 398, 22)
+        click(history, 446, 22)
         await asyncio.sleep(1.3)
         key("Return")
         key("Escape")
         assert row() == ("edited", "new", 1, png[:33])
-        click(history, 398, 22)
+        click(history, 446, 22)
         await asyncio.sleep(1.3)
         click(history, 102, 22)
         await asyncio.sleep(0.9)
@@ -77,6 +77,12 @@ async def check(root):
             ["xclip", "-selection", "clipboard", "-t", "image/png", "-out"], timeout=3
         ) == png
         print("PNG preview, no implicit confirmation, cancel, restore and exact copy OK")
+        click(history, 142, 22)  # Tags in image preview
+        replace("photo")
+        key("Control_L", "s")
+        await asyncio.sleep(0.45)
+        assert row() == ("edited", "photo", 1, png)
+        print("Preview tag button preserves image bytes, description and favorite OK")
     finally:
         app.terminate()
         app.wait(timeout=5)

@@ -175,7 +175,7 @@ cargo run --locked
 | `\#ffaa00` | 以井号开头的颜色值。直接输入 `#ffaa00` 会查找标签 |
 | `100%_safe`、`[a.*]` | 按原字符匹配，不会当作通配符或正则表达式 |
 
-输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以连续按方向键逐条移动、按 Page Up 或 Page Down 翻页，或用 Home 和 End 跳到首尾。知返会按顺序执行这些操作，再根据最后按下的键预览（空格）、定位（L）或复制（回车）。替换查询或切换窗口会取消等待中的操作。
+输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以连续按方向键逐条移动、按 Page Up 或 Page Down 翻页，或用 Home 和 End 跳到首尾。知返会按顺序执行这些操作，再根据最后按下的键预览（空格）、定位（L）、编辑正文（E）、编辑标签（T）或复制（回车）。替换查询或切换窗口会取消等待中的操作。
 
 在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
 
@@ -324,7 +324,7 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | +、− | 图片预览中放大、缩小 |
 | 方向键、Page Up、Page Down、Home、End | 图片预览中平移、翻页、跳到顶部或底部 |
 | L | 将当前筛选结果定位到完整历史，按 Esc 返回 |
-| E、T | 编辑正文、编辑标签 |
+| E、T | 在列表或预览中编辑正文、编辑标签，按 Ctrl+S 保存 |
 | Ctrl+G | 浏览或复用已有标签 |
 | Ctrl+S、Ctrl+Shift+S | 编辑器中保存、另存为新记录 |
 | Enter、单击卡片、Alt+数字 | 复制所选项或当前视口对应的卡片 |
@@ -397,6 +397,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit_location.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
