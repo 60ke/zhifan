@@ -380,6 +380,10 @@ impl Panel {
                 .default_value(query)
         });
         cx.subscribe_in(&search, w, |p, _, event, w, cx| match event {
+            InputEvent::Focus => {
+                p.stop_wheel();
+                p.images.list_copy = None;
+            }
             InputEvent::Change => p.search_changed(w, cx),
             InputEvent::PressEnter { .. } => {
                 if p.selection.mode != Mode::Off
@@ -436,6 +440,8 @@ impl Panel {
     }
 
     fn search_changed(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.stop_wheel();
+        self.gesture = ScrollGesture::default();
         self.forget_location();
         self.message.clear();
         self.selected = 0;

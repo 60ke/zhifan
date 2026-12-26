@@ -108,6 +108,19 @@ def check(path):
         settled = copy("Alt_L", "2")
         assert settled == chosen, (chosen, settled)
         print("Wheel motion stops on copy and Alt numbering stays stable")
+        key("Home")
+        time.sleep(0.45)
+        wheel(5, 30)
+        destination = int(copy("Return").split()[1])
+        key("Home")
+        time.sleep(0.45)
+        wheel(5, 30, 0.01)
+        burst("slash")
+        time.sleep(0.75)
+        stopped = int(copy("Return").split()[1])
+        assert stopped < destination, (stopped, destination)
+        assert copy("Control_L", "c") == f"card {stopped}"
+        print("Search focus stops pending wheel motion and holds the selected record")
 
     stop_on_copy()
     history = windows[1200]
