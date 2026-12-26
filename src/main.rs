@@ -6,6 +6,7 @@ mod instance;
 mod mcp;
 mod output;
 mod panel;
+mod paste;
 mod recording;
 use recording::{Action as RecordAction, Session};
 #[cfg(target_os = "linux")]
@@ -268,6 +269,10 @@ fn open(
         && window
             .update(cx, |_, w, cx| {
                 panel.update(cx, |p, cx| {
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    if mode == Launch::Hotkey && native.is_none() && p.toggle_native(w, cx) {
+                        return;
+                    }
                     p.present(view.clone(), w, cx);
                     #[cfg(any(target_os = "windows", target_os = "macos"))]
                     {

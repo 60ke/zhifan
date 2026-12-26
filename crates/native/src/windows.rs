@@ -45,7 +45,7 @@ impl Target {
             && Self::identify(self.window).as_ref() == Some(self)
             && unsafe { SetForegroundWindow(self.window) != 0 }
     }
-    pub fn paste(self, seq: u32) -> bool {
+    pub fn paste(self, seq: u32, valid: impl FnOnce() -> bool) -> bool {
         let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V];
         if keys
             .into_iter()
@@ -71,7 +71,7 @@ impl Target {
                 },
             },
         });
-        if revision() != Some(seq) || Self::current() != Some(self) {
+        if revision() != Some(seq) || Self::current() != Some(self) || !valid() {
             return false;
         }
         let size = std::mem::size_of::<INPUT>() as i32;
@@ -137,6 +137,17 @@ pub fn allows_history() -> bool {
         CloseClipboard();
         ok
     }
+}
+
+pub fn is_foreground(window: &impl raw_window_handle::HasWindowHandle) -> bool {
+    let Ok(raw) = window.window_handle() else {
+        return false;
+    };
+    let raw_window_handle::RawWindowHandle::Win32(handle) = raw.as_raw() else {
+        return false;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    unsafe { GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0 }
 }
 
 // Use the work area so that the panel never covers the taskbar.

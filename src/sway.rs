@@ -145,8 +145,9 @@ impl Target {
         ensure!(focused()?.pid == std::process::id(), "知返已失去焦点");
         // Hiding the panel lets Sway restore the previous window. Never forcibly
         // focus a remembered container: another window may now be active.
-        hide()?;
-        self.check()
+        // The paste worker checks the restored target after the compositor
+        // has had time to switch focus, and again immediately before input.
+        hide()
     }
 
     fn check(self) -> Result<()> {
@@ -154,9 +155,9 @@ impl Target {
         Ok(())
     }
 
-    pub fn paste(self, expected: crate::Content) -> Result<()> {
+    pub fn paste(self, expected: crate::Content, ticket: crate::paste::Ticket) -> Result<()> {
         self.check()?;
-        paste_key::send(self, expected)
+        paste_key::send(self, expected, ticket)
     }
 }
 
@@ -211,8 +212,12 @@ mod paste_key {
     delegate_noop!(Keyboard: ignore ZwpVirtualKeyboardManagerV1);
     delegate_noop!(Keyboard: ignore ZwpVirtualKeyboardV1);
 
-    pub(super) fn send(target: Target, expected: crate::Content) -> Result<()> {
-        let start = std::time::Instant::now();
+    pub(super) fn send(
+        target: Target,
+        expected: crate::Content,
+        ticket: crate::paste::Ticket,
+    ) -> Result<()> {
+        anyhow::ensure!(ticket.valid(), "粘贴已取消或超时");
         let conn = Connection::connect_to_env()?;
         let (registry, mut queue) = registry_queue_init::<Keyboard>(&conn)?;
         let q = queue.handle();
@@ -239,10 +244,7 @@ mod paste_key {
         queue.roundtrip(&mut Keyboard)?;
         crate::wayland::verify(&expected)?;
         target.check()?;
-        anyhow::ensure!(
-            start.elapsed() < std::time::Duration::from_millis(750),
-            "确认粘贴超时"
-        );
+        anyhow::ensure!(ticket.valid(), "确认粘贴超时");
         keyboard.modifiers(control, 0, 0, 0);
         keyboard.key(0, key, 1);
         keyboard.key(1, key, 0);

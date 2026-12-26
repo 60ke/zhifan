@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -117,6 +118,29 @@ def test(binary):
         assert subprocess.check_output(["wl-paste", "-n"], timeout=3).decode() == "Sway 知返"
         key("Return")
         assert out.read_text() == "Sway 知返", (out.read_text(), focused(), first.pid)
+        # Suspend just this isolated test client after it gives focus back.
+        # A late timer must not deliver a paste after the deadline.
+        summon()
+        subprocess.run(["wtype", "-k", "Return"], check=True, timeout=3)
+        wait_for(lambda: focused() == first.pid, "return before delay")
+        app.send_signal(signal.SIGSTOP)
+        try:
+            time.sleep(.95)
+        finally:
+            app.send_signal(signal.SIGCONT)
+        time.sleep(.55)
+        assert out.read_text() == "Sway 知返", "expired paste was sent"
+        assert focused() == first.pid, "late cancellation stole focus"
+
+        # Reopen before the paste timer, then dismiss again to the same editor.
+        summon()
+        subprocess.run(["wtype", "-k", "Return"], check=True, timeout=3)
+        wait_for(lambda: focused() == first.pid, "return before re-summon")
+        subprocess.run([binary, "--summon"], env=env, check=True, timeout=3)
+        wait_for(lambda: focused() == app.pid, "re-summon")
+        key("Escape")
+        assert focused() == first.pid and out.read_text() == "Sway 知返", "stale paste"
+        print("Expired and superseded paste requests canceled")
         # Replace the selected payload while the original window regains focus.
         summon()
         subprocess.run(["wtype", "-k", "Return"], check=True, timeout=3)
@@ -132,6 +156,7 @@ def test(binary):
         assert out.read_text() == "Sway 知返", (
             "clipboard substitution must cancel paste"
         )
+        assert focused() == first.pid, "clipboard substitution stole focus"
         second, other = editor("second")
         summon()
         second.terminate()

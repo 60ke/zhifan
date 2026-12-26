@@ -80,7 +80,7 @@ impl Target {
                 .app
                 .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
     }
-    pub fn paste(self, seq: isize) -> bool {
+    pub fn paste(self, seq: isize, valid: impl FnOnce() -> bool) -> bool {
         let Some(window) = self.window else {
             return false;
         };
@@ -92,6 +92,7 @@ impl Target {
             || self.app.isTerminated()
             || current().is_none_or(|a| a != self.app)
             || revision() != Some(seq)
+            || !valid()
         {
             return false;
         }
@@ -127,20 +128,31 @@ pub fn allows_history() -> bool {
     .any(|name| types.containsObject(&NSString::from_str(name)))
 }
 
+fn panel_window(
+    window: &impl raw_window_handle::HasWindowHandle,
+) -> Option<Retained<objc2_app_kit::NSWindow>> {
+    objc2::MainThreadMarker::new()?;
+    let raw = window.window_handle().ok()?;
+    let raw_window_handle::RawWindowHandle::AppKit(handle) = raw.as_raw() else {
+        return None;
+    };
+    // The borrowed NSView is valid while the GPUI window is alive.
+    unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() }.window()
+}
+
+pub fn is_foreground(window: &impl raw_window_handle::HasWindowHandle) -> bool {
+    panel_window(window).is_some_and(|panel| panel.isKeyWindow() && !panel.isMiniaturized())
+        && current().is_some_and(|app| app.processIdentifier() as u32 == std::process::id())
+}
+
 pub fn reposition(
     window: &impl raw_window_handle::HasWindowHandle,
     _scale: f32,
     layout: impl FnOnce(f32, f32) -> [f32; 4],
 ) -> Option<()> {
-    use objc2_app_kit::{NSEvent, NSScreen, NSView};
+    use objc2_app_kit::{NSEvent, NSScreen};
     let mtm = objc2::MainThreadMarker::new()?;
-    let raw = window.window_handle().ok()?;
-    let raw_window_handle::RawWindowHandle::AppKit(handle) = raw.as_raw() else {
-        return None;
-    };
-    // AppKit handles borrow a live NSView. All AppKit work stays on the main thread.
-    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let panel = view.window()?;
+    let panel = panel_window(window)?;
     let point = NSEvent::mouseLocation();
     let screen = NSScreen::screens(mtm)
         .iter()

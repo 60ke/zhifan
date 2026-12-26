@@ -239,6 +239,7 @@ impl SearchTask {
 }
 
 pub struct Panel {
+    pending_paste: paste::Pending,
     selection: Selection,
     seek: seek::Seek,
     undo: Option<(zhifan::deletion::Undo, Task<()>)>,
@@ -437,6 +438,7 @@ impl Panel {
         .detach();
         cx.on_release(|p, cx| p.images.release(cx)).detach();
         let mut p = Self {
+            pending_paste: Default::default(),
             selection: Selection::default(),
             seek: Default::default(),
             undo: None,
@@ -548,6 +550,16 @@ impl Panel {
         }
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn toggle_native(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.history || self.hidden || !w.is_window_active() || !zhifan_native::is_foreground(w)
+        {
+            return false;
+        }
+        self.dismiss(w, false, cx);
+        true
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn arm_native(
         &mut self,
         target: Option<zhifan_native::Target>,
@@ -608,6 +620,7 @@ impl Panel {
     fn suspend(&mut self, w: &mut Window) {
         self.seek.clear();
         self.hidden = true;
+        self.pending_paste.cancel();
         self.type_menu = None;
         self.cancel_submit();
         self.last_frame = None;
@@ -648,6 +661,7 @@ impl Panel {
         if !self.hidden {
             return;
         }
+        self.pending_paste.cancel();
         let previous_day = self.model.read(cx).day;
         let changed = self.model.update(cx, |m, cx| m.sync_external(cx));
         // The day-change subscriber needs the deferred anchor before we scan.
@@ -822,6 +836,8 @@ impl Panel {
                 return;
             }
         }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        self.suspend(w);
         w.minimize_window()
     }
     fn disarm_paste(&mut self) {
@@ -858,27 +874,33 @@ impl Panel {
         }
         #[cfg(target_os = "linux")]
         if let Some(target) = self.sway_target.take() {
+            let started = std::time::Instant::now();
             let paste =
                 copy && self.model.read(cx).db.setting("sway_paste").as_deref() == Some("on");
             if let Err(e) = target.leave_panel() {
                 if copy {
                     self.message = format!("已复制，请手动粘贴 · {e}");
-                    self.present(None, w, cx);
+                    cx.notify();
                 }
                 return;
             }
             self.suspend(w);
             if paste && let Some(expected) = self.model.read(cx).last.clone() {
+                let ticket = self.pending_paste.begin(started);
                 cx.spawn_in(w, async move |weak, cx| {
                     Timer::after(Duration::from_millis(85)).await;
+                    if !ticket.valid() {
+                        return;
+                    }
+                    let worker = ticket.clone();
                     let result = cx
-                        .background_spawn(async move { target.paste(expected) })
+                        .background_spawn(async move { target.paste(expected, worker) })
                         .await;
                     if let Err(e) = result {
-                        let _ = weak.update_in(cx, |p, w, cx| {
-                            if p.hidden {
-                                p.message = format!("已复制，请手动粘贴 · {e}");
-                                p.present(None, w, cx);
+                        // A failed delayed operation must not reclaim focus.
+                        let _ = weak.update(cx, |p, _| {
+                            if p.hidden && ticket.current() {
+                                p.message = format!("已取消直接粘贴 · {e}");
                             }
                         });
                     }
@@ -889,35 +911,37 @@ impl Panel {
         }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(target) = self.native_target.take() {
+            let started = std::time::Instant::now();
             let m = self.model.read(cx);
             let paste =
                 copy && target.can_paste() && m.db.setting("native_paste").as_deref() == Some("on");
             let seq = zhifan_native::revision();
-            if !w.is_window_active() || !target.restore() {
-                self.message = if copy {
-                    "已复制，请手动粘贴"
+            if !w.is_window_active() || !zhifan_native::is_foreground(w) || !target.restore() {
+                if copy {
+                    self.message = "已复制，请手动粘贴".into();
+                    cx.notify();
                 } else {
-                    "原窗口不可用"
+                    self.hide(w);
                 }
-                .into();
-                cx.notify();
                 return;
             }
-            self.suspend(w);
+            let expected = m.last.clone();
             self.hide(w);
             if paste {
-                let expected = m.last.clone();
+                let ticket = self.pending_paste.begin(started);
                 cx.spawn_in(w, async move |weak, cx| {
                     Timer::after(Duration::from_millis(100)).await;
                     let _ = weak.update_in(cx, |p, w, cx| {
-                        if !p.hidden || w.is_window_active() {
+                        if !ticket.current() || !p.hidden || w.is_window_active() {
                             return;
                         }
-                        if expected.is_none()
+                        if !ticket.valid()
+                            || p.model.read(cx).db.setting("native_paste").as_deref() != Some("on")
+                            || expected.is_none()
                             || seq.is_none()
                             || seq != zhifan_native::revision()
                             || read(cx) != expected
-                            || !seq.is_some_and(|seq| target.paste(seq))
+                            || !seq.is_some_and(|seq| target.paste(seq, || ticket.valid()))
                         {
                             p.message = "无法确认原窗口、剪贴板或权限，已取消直接粘贴".into();
                             cx.notify();
