@@ -14,6 +14,7 @@ pub(super) struct Seek {
     drag: Option<Drag>,
     pub number: Option<String>,
     by_id: bool,
+    waiting: bool,
 }
 
 fn index(x: f32, width: f32, count: usize) -> Option<usize> {
@@ -60,7 +61,9 @@ impl Panel {
         self.following_wheel = false;
         self.last_frame = None;
         self.location_missing = false;
-        self.target = ((index as f64 + 0.5) * self.step - self.span / 2.).clamp(0., self.extent);
+        // Fresh results may arrive before layout recalculates the scroll extent.
+        let extent = (self.ids.len() as f64 * self.step - self.span).max(0.);
+        self.target = ((index as f64 + 0.5) * self.step - self.span / 2.).clamp(0., extent);
         self.offset = self.target;
     }
 
@@ -79,7 +82,7 @@ impl Panel {
     }
 
     pub fn begin_number(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.ids.is_empty() {
+        if self.ids.is_empty() && self.searching.is_none() {
             return;
         }
         self.cancel_submit();
@@ -88,6 +91,16 @@ impl Panel {
         self.seek.clear();
         self.seek.number = Some(String::new());
         cx.notify();
+    }
+
+    pub(super) fn finish_number(&mut self) {
+        if std::mem::take(&mut self.seek.waiting)
+            && let Some(value) = &self.seek.number
+            && let Some(i) = resolve(value, self.seek.by_id, &self.ids)
+        {
+            self.seek.clear();
+            self.center_on(i);
+        }
     }
 
     pub fn seek_key(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -112,17 +125,22 @@ impl Panel {
         } else if let Some(value) = &mut self.seek.number {
             match key {
                 "escape" => self.seek.clear(),
-                "i" => self.seek.by_id = !self.seek.by_id,
+                "i" => {
+                    self.seek.waiting = false;
+                    self.seek.by_id = !self.seek.by_id;
+                }
                 "backspace" => {
+                    self.seek.waiting = false;
                     value.pop();
                 }
                 "enter" => {
-                    if let Some(i) = resolve(value, self.seek.by_id, &self.ids) {
-                        self.seek.clear();
-                        self.center_on(i);
+                    self.seek.waiting = !value.is_empty();
+                    if self.searching.is_none() {
+                        self.finish_number();
                     }
                 }
                 _ if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() && value.len() < 20 => {
+                    self.seek.waiting = false;
                     value.push_str(key)
                 }
                 _ => return,
@@ -185,14 +203,20 @@ impl Panel {
                     .text_color(rgb(accent))
                     .child(prompt),
             )
-            .child(if self.seek.by_id {
+            .child(if self.searching.is_some() {
+                "查找中".to_owned()
+            } else if self.ids.is_empty() {
+                "无结果".to_owned()
+            } else if self.seek.by_id {
                 "本地 ID".to_owned()
             } else {
                 format!("1 – {}", self.ids.len())
             });
-        if allowed {
+        if self.searching.is_some() && self.seek.waiting {
+            row = row.child("等待定位");
+        } else if allowed || (self.searching.is_some() && !value.is_empty()) {
             row = row.child(button("跳转 ↵", "enter"));
-        } else if !value.is_empty() {
+        } else if !value.is_empty() && !self.ids.is_empty() {
             row = row.child(if self.seek.by_id {
                 "当前无匹配"
             } else {

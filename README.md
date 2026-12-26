@@ -233,7 +233,7 @@ cargo run --locked
 
 在[窄窗口](design/runtime-narrow.png)中，定位条移到搜索框下方，序号固定在这一行的右侧。空间不足或显示操作提示时，仍可点击序号跳转。窗口宽度小于 480 个逻辑像素时，「浏览标签」简写为「标签库」，「手动保存」简写为「保存」。[多选工具栏换行](design/runtime-narrow-selection.png)后，列表会按剩余高度重新计算滚动范围。
 
-点击序号，或在列表获得焦点时按 `Ctrl+J`（macOS 用 `⌘J`），输入从 1 开始的序号后按 `Enter`。例如筛选后共有 80 条，输入 32 会选中第 32 条匹配结果。输入序号或本地 ID 时，滚轮动画会暂停，滚动不会改变列表位置。按 `Esc` 取消。跳转不会修改剪贴板，再次按 `Enter` 才执行复制或粘贴。
+点击序号，或在列表获得焦点时按 `Ctrl+J`（macOS 用 `⌘J`），输入从 1 开始的序号后按 `Enter`。例如筛选后共有 80 条，输入 32 会选中第 32 条匹配结果。搜索结果尚未返回时，也可按 Esc 回到列表，再按 Ctrl+J 输入序号或本地 ID。按回车后会等本次查询完成再定位，超出范围可直接改数字。修改输入或切换定位方式会取消等待，需要重新按回车。输入序号或本地 ID 时，滚轮动画会暂停，滚动不会改变列表位置。按 `Esc` 取消。跳转不会修改剪贴板，再次按 `Enter` 才执行复制或粘贴。
 
 ### 滚动与快捷复制
 
@@ -489,6 +489,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel_step.py t
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel_selection.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/keyboard_range.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_seek.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/midnight.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan

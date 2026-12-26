@@ -1545,7 +1545,10 @@ impl Panel {
                         p.message = format!("读取历史失败 · {e}");
                     }
                 }
-                if w.is_window_active()
+                if p.seek.number.is_some() {
+                    // The Enter that confirms a jump cannot also submit a copy.
+                    p.finish_number();
+                } else if w.is_window_active()
                     && !p.settings
                     && p.editing.is_none()
                     && p.picker.is_none()
