@@ -1,0 +1,47 @@
+# 知返设计稿
+
+以下为概念设计。请对照[实测界面](runtime.png)查看开发进度。图标原稿见 [B0](B0.png)，应用内使用[手绘矢量版](../assets/zhifan.svg)。
+
+## 初选
+
+- [纸色](paper.png)
+- [彩色](spectrum.png)
+- [雾白](fog.png)
+- [浮岛](island.png)
+- [夜航](night.png)
+
+## 桌面占比
+
+- [雾白桌面](fog-v1.png)
+- [夜航桌面](night-v1.png)
+- [浮岛桌面](island-v1.png)
+- [雾白调整](fog-v2.png)
+- [浮岛调整](island-v2.png)
+- [夜航调整](night-v2.png)
+
+## 横向卡片
+
+- [夜航卡片](night-panel.png)
+- [浮岛卡片](island-panel.png)
+- [雾白卡片](fog-panel.png)
+
+## 历史与设置
+
+- [侧边栏](sidebar.png)
+- [停靠设置](settings.png)
+- [历史网格](history-grid.png)
+- [搜索](search.png)
+- [紧凑侧边栏](sidebar-dense.png)
+- [历史列表](history-list.png)
+- [编辑与标签](edit-tags.png)
+- [MCP设置](mcp.png)
+
+## 快捷操作
+
+- [夜航编辑](night-edit.png)
+- [浮岛标签](island-tags.png)
+- [雾白编辑](fog-edit.png)
+
+## 图标
+
+- [B0图标](B0.png)

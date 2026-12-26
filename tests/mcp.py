@@ -1,0 +1,49 @@
+"""Linux smoke test. No display, network, or user database required."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+if not sys.platform.startswith("linux"):
+    sys.exit("Linux only: test isolation requires XDG_DATA_HOME")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp) / "zhifan"
+    root.mkdir()
+    db = sqlite3.connect(root / "history.db")
+    db.executescript("""
+    CREATE TABLE clips(id INTEGER PRIMARY KEY,body,tags,favorite INTEGER,shared INTEGER,created INTEGER);
+    CREATE TABLE images(id INTEGER PRIMARY KEY,png BLOB);
+    CREATE TABLE settings(key,value);
+    INSERT INTO clips VALUES(1,'private','',0,0,0),(2,'public','tag',0,1,0);
+    """)
+    with subprocess.Popen([sys.argv[1], "--mcp"], env={**os.environ, "XDG_DATA_HOME": tmp},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        def call(method, params, req_id=None):
+            req = dict(jsonrpc="2.0", method=method, params=params)
+            if req_id is not None:
+                req["id"] = req_id
+            print(json.dumps(req), file=proc.stdin, flush=True)
+            if req_id is not None:
+                return json.loads(proc.stdout.readline())["result"]
+
+        call("initialize", dict(protocolVersion="2025-06-18",capabilities={},
+                                clientInfo=dict(name="test",version="1")), 1)
+        call("notifications/initialized", {})
+        assert [t["name"] for t in call("tools/list", {}, 2)["tools"]] == ["search_history"]
+        def read(i):
+            result = call("tools/call",dict(name="search_history",arguments={"query":""}),i)
+            return [row["body"] for row in json.loads(result["content"][0]["text"])]
+        assert read(3) == []
+        db.execute("INSERT INTO settings VALUES ('mcp','on')")
+        db.commit()
+        assert read(4) == ["public"]
+        db.execute("UPDATE clips SET shared=0")
+        db.commit()
+        assert read(5) == []
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+        print("MCP stdio permissions OK")

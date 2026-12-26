@@ -1,13 +1,1 @@
-.local/
-.DS_Store
-__pycache__/
-*.app/
-*.dylib
-*.zip
-*.tar.gz
-replica/.build/
-replica/dist/
-replica/.swiftpm/
-linux/.venv/
-linux/build/
-linux/dist/
+/target

@@ -1,0 +1,253 @@
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, params};
+use std::path::PathBuf;
+
+pub fn path() -> Result<PathBuf> {
+    let dir = directories::ProjectDirs::from("", "zhifan", "zhifan")
+        .context("缺少用户数据目录")?
+        .data_local_dir()
+        .to_owned();
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&dir)?;
+    Ok(dir.join("history.db"))
+}
+
+pub struct History(Connection);
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Clip {
+    pub id: i64,
+    pub body: String,
+    pub tags: String,
+    pub favorite: bool,
+    pub shared: bool,
+    pub time: String,
+    pub image: bool,
+}
+
+fn normalize(tags: &str) -> String {
+    let mut unique = Vec::new();
+    for tag in tags
+        .split([' ', ',', '，', '\n'])
+        .map(|t| t.trim().trim_start_matches('#'))
+    {
+        if !tag.is_empty() && !unique.contains(&tag) {
+            unique.push(tag)
+        }
+    }
+    unique.join(" ")
+}
+
+impl History {
+    pub fn open(db: Connection) -> Result<Self> {
+        db.execute_batch(
+            "PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS clips(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
+          tags TEXT DEFAULT '' NOT NULL, favorite INTEGER DEFAULT 0 NOT NULL,
+          shared INTEGER DEFAULT 0 NOT NULL, created INTEGER DEFAULT(unixepoch()) NOT NULL);
+        CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY, png BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )?;
+        Ok(Self(db))
+    }
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.0
+            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
+                r.get(0)
+            })
+            .ok()
+    }
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        self.0
+            .execute("INSERT OR REPLACE INTO settings VALUES(?,?)", [key, value])?;
+        Ok(())
+    }
+    pub fn save(&self, id: Option<i64>, body: &str, tags: &str) -> Result<i64> {
+        ensure!(
+            !body.trim().is_empty() && body.len() <= 262144,
+            "内容为空或超过 256 KiB"
+        );
+        let tags = normalize(tags);
+        ensure!(tags.len() <= 512, "标签过长");
+        if let Some(id) = id {
+            // Sharing authorizes a snapshot. Never silently publish a subsequent edit.
+            ensure!(
+                self.0.execute(
+                    "UPDATE clips SET body=?,tags=?,shared=0 WHERE id=?",
+                    params![body, tags, id]
+                )? == 1,
+                "记录不存在"
+            );
+            Ok(id)
+        } else {
+            self.0.execute(
+                "INSERT INTO clips(body,tags) VALUES(?,?)",
+                params![body, tags],
+            )?;
+            Ok(self.0.last_insert_rowid())
+        }
+    }
+
+    pub fn save_png(&self, bytes: &[u8], label: &str, tags: &str) -> Result<i64> {
+        ensure!(
+            bytes.len() <= 8 * 1024 * 1024
+                && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                && bytes.len() > 24,
+            "无效或过大的 PNG"
+        );
+        let width = u32::from_be_bytes(bytes[16..20].try_into()?);
+        let height = u32::from_be_bytes(bytes[20..24].try_into()?);
+        ensure!(
+            width > 0 && height > 0 && width.saturating_mul(height) <= 12_000_000,
+            "图片尺寸超限"
+        );
+        let tx = self.0.unchecked_transaction()?;
+        let id = self.save(None, label, tags)?;
+        tx.execute("INSERT INTO images VALUES(?,?)", params![id, bytes])?;
+        tx.commit()?;
+        Ok(id)
+    }
+    pub fn duplicate(&self, source: i64, body: &str, tags: &str) -> Result<i64> {
+        let tx = self.0.unchecked_transaction()?;
+        ensure!(
+            tx.prepare("SELECT 1 FROM clips WHERE id=?")?
+                .exists([source])?,
+            "记录不存在"
+        );
+        let id = self.save(None, body, tags)?;
+        tx.execute(
+            "INSERT INTO images SELECT ?,png FROM images WHERE id=?",
+            [id, source],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+    pub fn png(&self, id: i64) -> Result<Vec<u8>> {
+        Ok(self
+            .0
+            .query_row("SELECT png FROM images WHERE id=?", [id], |r| r.get(0))?)
+    }
+    pub fn favorite(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("UPDATE clips SET favorite=NOT favorite WHERE id=?", [id])?;
+        Ok(())
+    }
+    pub fn share(&self, id: i64, enabled: bool) -> Result<()> {
+        self.0
+            .execute("UPDATE clips SET shared=? WHERE id=?", params![enabled, id])?;
+        Ok(())
+    }
+    pub fn delete(&self, id: i64) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM images WHERE id=?", [id])?;
+        tx.execute("DELETE FROM clips WHERE id=?", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn body(&self, id: i64) -> Result<String> {
+        Ok(self
+            .0
+            .query_row("SELECT body FROM clips WHERE id=?", [id], |r| r.get(0))?)
+    }
+    pub fn list(&self, q: &str, favorites: bool) -> Result<Vec<Clip>> {
+        self.query(q, favorites, false)
+    }
+    fn query(&self, q: &str, favorites: bool, mcp: bool) -> Result<Vec<Clip>> {
+        let q = q.trim();
+        let mut stmt=self.0.prepare("SELECT id,CASE WHEN ?2 THEN body ELSE substr(body,1,300) END,tags,favorite,shared,strftime('%m-%d %H:%M',created,'unixepoch','localtime'), EXISTS(SELECT 1 FROM images WHERE images.id=clips.id)
+        FROM clips WHERE (NOT ?1 OR favorite)
+        AND (NOT ?2 OR (shared AND NOT EXISTS(SELECT 1 FROM images WHERE images.id=clips.id) AND (SELECT value FROM settings WHERE key='mcp')='on'))
+        AND CASE WHEN ?3 THEN instr(' '||lower(tags)||' ',' '||lower(?4)||' ')
+        ELSE instr(lower(body),lower(?4)) OR instr(lower(tags),lower(?4)) END
+        ORDER BY id DESC LIMIT ?5")?;
+        let rows = stmt.query_map(
+            params![
+                favorites,
+                mcp,
+                q.starts_with('#'),
+                q.strip_prefix('#').unwrap_or(q),
+                if mcp { 20 } else { -1 }
+            ],
+            |r| {
+                Ok(Clip {
+                    id: r.get(0)?,
+                    body: r.get(1)?,
+                    tags: r.get(2)?,
+                    favorite: r.get(3)?,
+                    shared: r.get(4)?,
+                    time: r.get(5)?,
+                    image: r.get(6)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn shared_search(q: &str) -> Result<Vec<Clip>> {
+        let db = Self(Connection::open_with_flags(
+            path()?,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?);
+        db.query(q, false, true)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn store() -> History {
+        History::open(Connection::open_in_memory().unwrap()).unwrap()
+    }
+    #[test]
+    fn png_roundtrip() {
+        let h = store();
+        let png = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
+        let id = h.save_png(png, "图片", "test").unwrap();
+        assert_eq!(h.png(id).unwrap(), png);
+        h.set("mcp", "on").unwrap();
+        h.share(id, true).unwrap();
+        assert!(h.query("", false, true).unwrap().is_empty());
+        let duplicate = h.duplicate(id, "副本", "新").unwrap();
+        h.delete(id).unwrap();
+        assert_eq!(h.png(duplicate).unwrap(), png);
+        assert!(h.duplicate(id, "副本", "").is_err());
+        assert!(h.png(id).is_err());
+    }
+    #[test]
+    fn search() {
+        let h = store();
+        let id = h.save(None, " Rust 设计\n", "#UI，设计 UI").unwrap();
+        h.save(None, "其它", "设计稿").unwrap();
+        assert_eq!(h.list("#设计", false).unwrap().len(), 1);
+        assert_eq!(h.list("rust", false).unwrap()[0].tags, "UI 设计");
+        h.favorite(id).unwrap();
+        assert_eq!(h.list("", true).unwrap()[0].body, " Rust 设计\n");
+        h.delete(id).unwrap();
+        assert!(h.list("", true).unwrap().is_empty());
+    }
+    #[test]
+    fn sharing_requires_two_grants_and_expires_on_edit() {
+        let h = store();
+        let id = h.save(None, "secret", "shared").unwrap();
+        let exposed = || h.query("", false, true).unwrap().len();
+        h.set("mcp", "on").unwrap();
+        assert_eq!(exposed(), 0);
+        h.share(id, true).unwrap();
+        assert_eq!(exposed(), 1);
+        h.set("mcp", "off").unwrap();
+        assert_eq!(exposed(), 0);
+        h.save(Some(id), "changed", "").unwrap();
+        h.set("mcp", "on").unwrap();
+        assert_eq!(exposed(), 0);
+    }
+    #[test]
+    fn invalid_edit_is_atomic() {
+        let h = store();
+        let id = h.save(None, "a", "").unwrap();
+        assert!(h.save(Some(id), " ", "").is_err());
+        assert_eq!(h.list("", false).unwrap()[0].body, "a");
+    }
+}
