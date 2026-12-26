@@ -87,6 +87,7 @@ enum Command {
     Zoom(viewer::Zoom),
     Read(reader::Action),
     ChooseType,
+    ClearTagFilter,
     Filter(Kind),
 }
 
@@ -1803,6 +1804,13 @@ impl Panel {
             ChooseType => {
                 self.stop_wheel();
                 self.type_menu = TYPES.iter().position(|(_, kind)| *kind == self.filter);
+                return Ok(());
+            }
+            ClearTagFilter => {
+                let (_, phrase) = self.criteria.tag_prefix();
+                let query = zhifan::tags::query(&[], phrase)?;
+                self.search = Self::search_field(query, w, cx);
+                self.search_changed(w, cx);
                 return Ok(());
             }
             Filter(filter) => {
@@ -3673,6 +3681,9 @@ impl Render for Panel {
             );
         }
         if total == 0 {
+            let tag_conflict = self.searching.is_none()
+                && self.filter == Kind::Untagged
+                && !self.criteria.tag_prefix().0.is_empty();
             return root
                 .child(
                     div()
@@ -3683,6 +3694,8 @@ impl Render for Panel {
                         .text_color(rgb(muted))
                         .child(if self.searching.is_some() {
                             "正在查找…"
+                        } else if tag_conflict {
+                            "指定标签和「无标签」不能同时生效"
                         } else if self.starred
                             || self.criteria.restored.is_some()
                             || self.filter != Kind::All
@@ -3692,9 +3705,18 @@ impl Render for Panel {
                         } else {
                             "文本与 PNG 将明文保存在本机"
                         })
-                        .when(m.recording.active() && self.searching.is_none(), |s| {
-                            s.child(btn("保存当前剪贴板", SaveClipboard))
-                        }),
+                        .when(tag_conflict, |s| {
+                            s.child(
+                                line()
+                                    .text_color(rgb(accent))
+                                    .child(control("取消无标签筛选", Filter(Kind::All)))
+                                    .child(control("移除标签条件", ClearTagFilter)),
+                            )
+                        })
+                        .when(
+                            !tag_conflict && m.recording.active() && self.searching.is_none(),
+                            |s| s.child(btn("保存当前剪贴板", SaveClipboard)),
+                        ),
                 )
                 .children(picker)
                 .children(type_menu);

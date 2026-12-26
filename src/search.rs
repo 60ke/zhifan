@@ -230,6 +230,12 @@ impl Matcher {
     // Each background search and MCP request owns its read connection.
     // Keep permission checks and LIMIT in the calling SQL statement.
     pub(super) fn append_condition(self, conn: &Connection, sql: &mut String) -> Result<()> {
+        // Exact tags cannot match an untagged row. Avoid scanning the
+        // whole history for this common transition between filters.
+        if self.tagged == Some(false) && !self.tags.is_empty() {
+            sql.push_str(" AND 0");
+            return Ok(());
+        }
         if let Some(favorite) = self.favorite {
             sql.push_str(if favorite {
                 " AND favorite=1"

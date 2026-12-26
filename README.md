@@ -121,7 +121,7 @@ cargo run --locked
 - 列表按全部历史中使用标签的记录数排序，区分原始拼写。每次打开在后台重新统计，不包含尚未保存的修改。每页最多显示 36 个标签。
 - 输入标签名会优先显示拼写相同的结果，再显示忽略大小写的完整匹配、前缀、部分匹配。输入后按回车会选中当前页第一项并应用。查找框为空时，回车只应用已选项。
 - 在标签选择器内按回车只应用筛选。返回列表后，再按回车才会复制。已应用的标签会立即发起搜索。
-- 从列表进入，选择最多 16 个标签，点击「应用筛选」。保留原有关键词、收藏和类型条件，筛选时忽略大小写。只希望移除标签条件时，点击「清空选择」后应用。
+- 从列表进入，选择最多 16 个标签，点击「应用筛选」。保留原有关键词、日期和收藏条件，筛选时忽略大小写。应用具体标签会自动解除「无标签」，其他类型条件保持不变。只希望移除标签条件时，点击「清空选择」后应用。
 - 从编辑器或批量标签页点「已有标签」，选好后点「填入标签」。单条编辑仍需保存，批量整理仍需选择添加或移除。批量移除按原始拼写匹配。
 
 #### 统一改名与合并标签
@@ -178,6 +178,8 @@ cargo run --locked
 在快捷面板或历史窗口的列表中，按 Ctrl+1 筛选文本、Ctrl+2 筛选图片、Ctrl+3 筛选有标签的记录、Ctrl+4 筛选已共享的记录、Ctrl+5 筛选无标签的记录。Ctrl+0 恢复所有类型。macOS 也可以使用 ⌘。筛选已共享记录不会修改 MCP 授权。
 
 在「全部历史」按 Ctrl+5 找出无标签的文本和图片。可以先用关键词、日期或收藏缩小范围，再按 Ctrl+A 全选、T 添加标签。保存后，已加标签的记录会移出当前列表，按 Ctrl+3 可查看。
+
+如果手动输入的 `#标签` 和「无标签」同时存在，列表会[提示条件冲突](design/runtime-tag-conflict.png)。选「取消无标签筛选」可查看指定标签，选「移除标签条件」可继续查找无标签记录。两种操作都保留关键词、日期和收藏条件，不修改记录本身。
 
 ### 搜索正文与标签
 
@@ -511,6 +513,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/restored.py tar
 # 检查实际 60 秒撤销期限
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tag_conflict.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan

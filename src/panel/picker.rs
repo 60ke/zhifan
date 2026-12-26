@@ -211,6 +211,9 @@ impl Panel {
                     if apply {
                         match tags::query(&view.selected, phrase) {
                             Ok(query) => {
+                                if !view.selected.is_empty() && self.filter == Kind::Untagged {
+                                    self.filter = Kind::All;
+                                }
                                 self.search = Self::search_field(query, w, cx);
                                 self.search_changed(w, cx);
                             }
