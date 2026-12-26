@@ -188,7 +188,14 @@ impl ListMove {
     }
 }
 
+enum PendingStep {
+    Move(ListMove),
+    Extend(ListMove),
+    Toggle(bool),
+}
+
 enum PendingView {
+    Merge,
     OtherWindow,
     Locate,
     Preview,
@@ -209,6 +216,8 @@ impl PendingView {
 
     fn command(self, id: Option<i64>) -> Option<Command> {
         Some(match self {
+            Self::Merge if id.is_some() => Manage(Bulk::Combine),
+            Self::Merge => return None,
             Self::OtherWindow => SwitchWindow,
             Self::Locate => Locate(id?),
             Self::Preview => Preview(id?),
@@ -250,12 +259,18 @@ struct SearchTask {
     _alive: Arc<()>,
     accept_list_keys: bool,
     from_selection: bool,
-    moves: Vec<ListMove>,
+    moves: Vec<PendingStep>,
     view: Option<PendingView>,
     submit: Option<(std::time::Instant, FocusHandle, ListCopy)>,
 }
 
 impl SearchTask {
+    fn picking(&self) -> bool {
+        self.moves
+            .iter()
+            .any(|m| matches!(m, PendingStep::Extend(_)))
+    }
+
     fn submit(&mut self, focus: FocusHandle, action: ListCopy) {
         self.submit = Some((std::time::Instant::now(), focus, action));
     }
@@ -1342,8 +1357,23 @@ impl Panel {
                 {
                     let mut index = if task.from_selection { p.selected } else { 0 };
                     if !p.ids.is_empty() && !task.moves.is_empty() && p.focus.is_focused(w) {
-                        for movement in task.moves {
-                            index = movement.apply(index, p.ids.len() - 1);
+                        let last = p.ids.len() - 1;
+                        for step in task.moves {
+                            match step {
+                                PendingStep::Move(movement) => {
+                                    p.selection.finish_range();
+                                    index = movement.apply(index, last);
+                                }
+                                PendingStep::Extend(movement) => {
+                                    let next = movement.apply(index, last);
+                                    p.selection.extend(&p.ids, index, next);
+                                    index = next;
+                                }
+                                PendingStep::Toggle(shift) => {
+                                    p.selection.finish_range();
+                                    p.selection.toggle(&p.ids, p.ids[index], shift);
+                                }
+                            }
                         }
                         p.selected = index;
                         p.realign = true;
@@ -1355,7 +1385,8 @@ impl Panel {
                         {
                             p.trigger(action, w, cx);
                         }
-                    } else if let Some(id) = id
+                    } else if p.selection.mode == Mode::Off
+                        && let Some(id) = id
                         && let Some((pressed, focus, copy)) = task.submit
                         && focus.is_focused(w)
                     {
@@ -2243,7 +2274,12 @@ impl Render for Panel {
                 let movement = ListMove::from_key(key, ((p.span / p.step) as usize).max(1));
                 let pending_view = PendingView::from_key(key);
                 let copy = ListCopy::from_key(key, mods);
+                let extend =
+                    p.history && mods.shift && !mods.alt && !mods.control && !mods.platform;
+                let picking = p.searching.as_ref().is_some_and(SearchTask::picking);
                 if (copy.is_some()
+                    || (extend && movement.is_some())
+                    || (picking && matches!(key, "escape" | "space" | "enter"))
                     || ((movement.is_some() || pending_view.is_some())
                         && *mods == Modifiers::default()))
                     && !p.location_missing
@@ -2263,21 +2299,49 @@ impl Render for Panel {
                 {
                     w.prevent_default();
                     cx.stop_propagation();
-                    if let Some(copy) = copy {
-                        if !e.is_held {
-                            task.submit(p.focus.clone(), copy);
+                    // Once a merge preview is requested, an early Enter must
+                    // neither toggle an endpoint nor confirm unseen content.
+                    if matches!(task.view, Some(PendingView::Merge)) {
+                        if key == "escape" {
+                            task.view = None;
                         }
                         return;
                     }
-                    task.submit = None;
                     if let Some(movement) = movement {
-                        if matches!(movement, ListMove::First | ListMove::Last) {
-                            task.moves.clear();
-                        }
-                        task.moves.push(movement);
+                        task.submit = None;
                         task.view = None;
+                        if extend {
+                            task.moves.push(PendingStep::Extend(movement));
+                        } else {
+                            if !picking && matches!(movement, ListMove::First | ListMove::Last) {
+                                task.moves.clear();
+                            }
+                            task.moves.push(PendingStep::Move(movement));
+                        }
+                    } else if picking {
+                        // Never let a pending multi-selection fall through to
+                        // the single-item clipboard or preview shortcuts.
+                        task.submit = None;
+                        if !e.is_held {
+                            task.view = None;
+                            match key {
+                                "escape" => task.moves.clear(),
+                                "space" | "enter"
+                                    if !mods.control && !mods.platform && !mods.alt =>
+                                {
+                                    task.moves.push(PendingStep::Toggle(mods.shift));
+                                }
+                                "c" if !mods.shift => task.view = Some(PendingView::Merge),
+                                _ => (),
+                            }
+                        }
                     } else if !e.is_held {
-                        task.view = pending_view;
+                        if let Some(copy) = copy {
+                            task.submit(p.focus.clone(), copy);
+                        } else {
+                            task.submit = None;
+                            task.view = pending_view;
+                        }
                     }
                     return;
                 }
@@ -2686,7 +2750,7 @@ impl Render for Panel {
                     }
                     if let Some(movement) = movement {
                         let index = movement.apply(p.selected, p.ids.len() - 1);
-                        if p.history && mods.shift && !mods.alt && !mods.control && !mods.platform {
+                        if extend {
                             w.prevent_default();
                             cx.stop_propagation();
                             if p.active_clip().is_some() {

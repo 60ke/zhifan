@@ -198,6 +198,8 @@ cargo run --locked
 | `\#ffaa00` | 以井号开头的颜色值。直接输入 `#ffaa00` 会查找标签 |
 | `100%_safe`、`[a.*]` | 按原字符匹配，不会当作通配符或正则表达式 |
 
+在「全部历史」输入关键词，按 Esc 回到列表后，可以立即按 Shift 配合方向键、翻页键或 Home、End 多选。搜索完成时，知返会按顺序执行移动和勾选。多选后按 Ctrl+C（macOS 也可用 ⌘C）打开合并预览，等预览就绪后按回车才会复制。查询期间按 Esc 可取消等待中的合并预览，再按一次取消多选。
+
 输入关键词后按 Esc 回到列表。即使查询仍在进行，也可以连续按方向键逐条移动、按 Page Up 或 Page Down 翻页，或用 Home 和 End 跳到首尾。知返会按顺序执行这些操作，再根据最后按下的键预览（空格）、定位（L）、编辑正文（E）、编辑标签（T）或复制（回车）。按 L 定位到完整历史或按 Esc 返回搜索结果后，也可以立即按方向键、空格或回车。操作从原记录开始，若原记录已删除或不再匹配，等待中的操作会取消。替换查询或切换窗口会取消等待中的复制。
 
 在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
@@ -505,6 +507,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_navigation.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_range.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search_edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/image_save.py target/debug/zhifan

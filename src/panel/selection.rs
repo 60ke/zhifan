@@ -84,7 +84,7 @@ impl Selection {
         self.range = None;
     }
 
-    fn extend(&mut self, visible: &[i64], from: usize, to: usize) {
+    pub(super) fn extend(&mut self, visible: &[i64], from: usize, to: usize) {
         if from >= visible.len() || to >= visible.len() {
             return;
         }
@@ -114,7 +114,7 @@ impl Selection {
         }
     }
 
-    fn toggle(&mut self, visible: &[i64], id: i64, range: bool) {
+    pub(super) fn toggle(&mut self, visible: &[i64], id: i64, range: bool) {
         if range
             && let Some(anchor) = self.anchor
             && let Some(a) = visible.iter().position(|i| *i == anchor)
