@@ -21,6 +21,14 @@ use zhifan::{
     sharing::{Review, Term},
 };
 
+const TYPES: [(&str, Kind); 5] = [
+    ("所有类型", Kind::All),
+    ("文本", Kind::Text),
+    ("图片", Kind::Images),
+    ("有标签", Kind::Tagged),
+    ("已共享", Kind::Shared),
+];
+
 #[derive(Clone, Copy, PartialEq)]
 enum Command {
     Manage(Bulk),
@@ -61,6 +69,7 @@ enum Command {
     Preview(i64),
     Zoom(viewer::Zoom),
     Read(reader::Action),
+    ChooseType,
     Filter(Kind),
 }
 
@@ -216,6 +225,7 @@ pub struct Panel {
     realign: bool,
     starred: bool,
     filter: Kind,
+    type_menu: Option<usize>,
     preview: Option<(i64, reader::Reader, bool)>,
     preview_favorite: Option<bool>,
     span: f64,
@@ -363,7 +373,7 @@ impl Panel {
                 return;
             }
             p.cancel_submit();
-            if p.seek.number.is_some() || p.seek.dragging() {
+            if p.type_menu.take().is_some() || p.seek.number.is_some() || p.seek.dragging() {
                 p.seek.clear();
                 cx.notify();
             }
@@ -410,6 +420,7 @@ impl Panel {
             realign: false,
             starred: view.criteria.favorites,
             filter: view.criteria.filter,
+            type_menu: None,
             preview: None,
             preview_favorite: None,
             span: 0.,
@@ -554,6 +565,7 @@ impl Panel {
     fn suspend(&mut self, w: &mut Window) {
         self.seek.clear();
         self.hidden = true;
+        self.type_menu = None;
         self.cancel_submit();
         self.last_frame = None;
         self.images.retain(&[], w);
@@ -1016,6 +1028,7 @@ impl Panel {
     fn restore_view(&mut self, view: HistoryView, w: &mut Window, cx: &mut Context<Self>) {
         self.seek.clear();
         self.preview = None;
+        self.type_menu = None;
         self.reset_position(view.anchor);
         self.focus.focus(w);
         self.search = Self::search_field(view.criteria.text, w, cx);
@@ -1484,13 +1497,16 @@ impl Panel {
                 self.navigation = settings::Navigation::default();
                 self.settings = true
             }
+            ChooseType => {
+                self.stop_wheel();
+                self.type_menu = TYPES.iter().position(|(_, kind)| *kind == self.filter);
+                return Ok(());
+            }
             Filter(filter) => {
-                self.forget_location();
-                self.filter = filter;
-                self.selected = 0;
-                self.offset = 0.;
-                self.target = 0.;
-                self.refresh(w, cx);
+                if filter != self.filter {
+                    self.filter = filter;
+                    self.search_changed(w, cx);
+                }
                 return Ok(());
             }
             Read(action) => {
@@ -1658,6 +1674,7 @@ impl Panel {
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
         self.seek.clear();
+        self.type_menu = None;
         // Resolve rapid navigation against the source window's page size and result IDs
         // before transferring the selection. Never forward a pending copy.
         if a == SwitchWindow
@@ -1893,6 +1910,25 @@ impl Render for Panel {
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
+                let type_index = key.parse::<usize>().ok().filter(|i| *i < TYPES.len());
+                if let Some(index) = p.type_menu {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    match key {
+                        "escape" => p.type_menu = None,
+                        "left" | "up" => p.type_menu = Some(index.saturating_sub(1)),
+                        "right" | "down" => p.type_menu = Some((index + 1).min(TYPES.len() - 1)),
+                        "enter" | "space" if !e.is_held => p.trigger(Filter(TYPES[index].1), w, cx),
+                        _ if !mods.alt && !mods.shift && !e.is_held => {
+                            if let Some(i) = type_index {
+                                p.trigger(Filter(TYPES[i].1), w, cx);
+                            }
+                        }
+                        _ => (),
+                    }
+                    cx.notify();
+                    return;
+                }
                 let movement = ListMove::from_key(key, ((p.span / p.step) as usize).max(1));
                 let pending_view = PendingView::from_key(key);
                 if (movement.is_some() || pending_view.is_some())
@@ -2018,6 +2054,20 @@ impl Render for Panel {
                     return;
                 }
                 if !p.focus.is_focused(w) || p.editing.is_some() {
+                    return;
+                }
+                if let Some(i) = type_index
+                    && (mods.control || mods.platform)
+                    && !mods.shift
+                    && !mods.alt
+                    && p.preview.is_none()
+                    && p.selection.mode == Mode::Off
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    if !e.is_held {
+                        p.trigger(Filter(TYPES[i].1), w, cx);
+                    }
                     return;
                 }
                 if switch_key && !e.is_held {
@@ -2897,13 +2947,42 @@ impl Render for Panel {
             .child(btn("↤", Jump(0)))
             .child(self.track(164., accent, muted, cx))
             .child(counter());
-        let types = [
-            (if narrow { "不限" } else { "所有类型" }, Kind::All),
-            ("文本", Kind::Text),
-            ("图片", Kind::Images),
-            ("有标签", Kind::Tagged),
-            ("已共享", Kind::Shared),
-        ];
+        let mut types = TYPES;
+        if narrow {
+            types[0].0 = "不限";
+        }
+        let type_menu = self.type_menu.map(|index| {
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(44.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|p, _, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        p.type_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    line()
+                        .p_1()
+                        .rounded_lg()
+                        .shadow_lg()
+                        .bg(gradient(back))
+                        .border_1()
+                        .border_color(rgba(edge))
+                        .children(types.into_iter().enumerate().map(|(i, (name, kind))| {
+                            control(name, Filter(kind))
+                                .when(i == index, |s| s.bg(rgb(card)).text_color(rgb(accent)))
+                        })),
+                )
+        });
         let search = line()
             .flex_1()
             .when(!compact, |s| s.max_w(px(410.)))
@@ -2912,18 +2991,25 @@ impl Render for Panel {
             .border_1()
             .border_color(rgba(edge))
             .px_3()
-            .when_some(
-                types
+            .when(!self.history, |s| {
+                let active = self.filter != Kind::All;
+                let label = types
                     .iter()
-                    .find(|(_, kind)| !self.history && *kind != Kind::All && *kind == self.filter),
-                |s, (label, _)| {
+                    .find(|(_, kind)| *kind == self.filter && active)
+                    .map_or("类型 ▾", |(name, _)| *name);
+                s.child(control(label, ChooseType).px_1().text_color(rgb(if active {
+                    accent
+                } else {
+                    muted
+                })))
+                .when(active, |s| {
                     s.child(
-                        control(&format!("{label} ×"), Filter(Kind::All))
-                            .text_color(rgb(accent))
-                            .px_1(),
+                        control("×", Filter(Kind::All))
+                            .px_1()
+                            .text_color(rgb(accent)),
                     )
-                },
-            )
+                })
+            })
             .child(
                 if self.seek.dragging()
                     && let Some(card) = self
@@ -3172,7 +3258,8 @@ impl Render for Panel {
                             s.child(btn("保存当前剪贴板", SaveClipboard))
                         }),
                 )
-                .children(picker);
+                .children(picker)
+                .children(type_menu);
         }
         let shift = px((start as f64 * self.step - self.offset) as f32);
         let list = div()
@@ -3504,6 +3591,7 @@ impl Render for Panel {
             ),
         )
         .children(picker)
+        .children(type_menu)
     }
 }
 

@@ -49,7 +49,7 @@ def check(path):
     expect("row 5")
     print("Preview transfers the tag filter and row")
 
-    click(dock, 866, 25)  # Clear only the active type in the search field
+    click(dock, 877, 25)  # Clear only the active type in the search field
     time.sleep(0.5)
     key("End")
     key("Control_L", "c")

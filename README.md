@@ -161,6 +161,12 @@ cargo run --locked
 - 撤销保留原编号、时间、排序、标签、收藏及图片。**不会恢复 MCP 共享**。在「已共享」中删除后，撤销的记录可在「所有类型」中找到。原有的保留天数规则仍生效。
 - 如重新导入的内容占用了原标识，恢复会整批取消，现有记录保持原样。内存暂存不写入 JSON 归档。编辑器中的永久删除、设置清理与自动过期都不使用这个暂存区。
 
+### 按类型筛选
+
+点击快捷面板搜索框左侧的「类型」或当前类型名称，在[类型菜单](design/runtime-type-filter.png)中选择文本、图片、有标签或已共享。可点选，也可以用方向键移动后按 Enter 确认。按 Esc 或点击菜单外部取消，不会复制下方卡片。点击类型旁的 × 只清除类型，保留搜索词、日期、标签和收藏条件。
+
+在快捷面板或历史窗口的列表中，按 Ctrl+1 筛选文本、Ctrl+2 筛选图片、Ctrl+3 筛选有标签的记录、Ctrl+4 筛选已共享的记录。Ctrl+0 恢复所有类型。macOS 也可以使用 ⌘。筛选已共享记录不会修改 MCP 授权。
+
 ### 搜索正文与标签
 
 输入关键词或应用标签后，列表可能短暂显示「正在查找」。此时在搜索框按回车，知返会等本次查询返回后复制首条匹配记录。在列表按回车则复制选中的记录。超过 500 毫秒仍未完成时，需要再次按回车。更换关键词、用方向键移动列表选择、切换窗口或开始新查询会取消等待中的复制。没有匹配项时，剪贴板保持原样。
@@ -310,6 +316,7 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 | Ctrl+D、Ctrl+Shift+D | 列表中切换今天或昨天的日期筛选 |
 | F、Shift+F | 收藏、取消收藏，适用于列表、预览和批量选择 |
 | Ctrl+Shift+F | 在列表中切换全部与收藏，保留搜索条件 |
+| Ctrl+0 至 Ctrl+4 | 所有类型、文本、图片、有标签、已共享 |
 | Ctrl+J | 在当前结果中按序号定位，按 I 切换为本地 ID |
 | Ctrl+H | 在快捷面板与全部历史间切换，保留筛选和选中记录 |
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
@@ -394,6 +401,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/preview_history.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/history_dock.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/type_filter.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/result_position.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/favorites.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
