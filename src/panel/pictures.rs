@@ -46,6 +46,17 @@ struct Thumbnail {
     image: Option<Arc<RenderImage>>,
 }
 
+// A panel has a single decoder. Visit the selection first, then its
+// neighbours by distance, without allocating or changing presentation order.
+pub(super) fn load_order(count: usize, selected: Option<usize>) -> impl Iterator<Item = usize> {
+    let center = selected.filter(|&i| i < count).unwrap_or(0);
+    (0..count).flat_map(move |distance| {
+        let right = center.checked_add(distance).filter(|&i| i < count);
+        let left = center.checked_sub(distance).filter(|_| distance != 0);
+        right.into_iter().chain(left)
+    })
+}
+
 // Reuse only completed neighbours. Never start speculative decodes.
 pub(super) fn nearby(ids: &[i64], visible: std::ops::Range<usize>) -> &[i64] {
     if visible.is_empty() {
@@ -487,6 +498,16 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_precedes_neighbours_without_skipping_visible_cards() {
+        let order = |n, selected| load_order(n, selected).collect::<Vec<_>>();
+        assert_eq!(order(7, Some(3)), [3, 4, 2, 5, 1, 6, 0]);
+        assert_eq!(order(4, Some(3)), [3, 2, 1, 0]);
+        assert_eq!(order(3, Some(10)), [0, 1, 2]);
+        assert_eq!(order(3, None), [0, 1, 2]);
+        assert!(order(0, Some(0)).is_empty());
+    }
+
     #[test]
     fn thumbnail_cache_tracks_only_two_neighbours_on_each_side() {
         let ids: Vec<_> = (0..100_000).collect();

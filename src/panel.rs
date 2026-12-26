@@ -3679,7 +3679,12 @@ impl Render for Panel {
         }
         self.images
             .retain(visible, pictures::nearby(&self.ids, start.min(end)..end), w);
-        for (i, &id) in visible.iter().enumerate() {
+        let selected = self
+            .selected
+            .checked_sub(start)
+            .filter(|_| !self.location_missing);
+        for i in pictures::load_order(visible.len(), selected) {
+            let id = visible[i];
             if let std::collections::hash_map::Entry::Vacant(entry) = self.cards.entry(id)
                 && let Ok((card, origin)) = self.matcher.card(&m.db, id)
             {
