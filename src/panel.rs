@@ -1682,7 +1682,7 @@ impl Panel {
                 return self.finish_copy(content, matches!(a, Copy(_)), w, cx);
             }
             Favorite(id, on) => {
-                db.set_favorite(id, on)?;
+                db.set_card_favorite(id, on, self.card_origin(id))?;
                 if self.preview.as_ref().is_some_and(|v| v.0 == id) {
                     self.preview_favorite = Some(on);
                 }
@@ -1709,11 +1709,16 @@ impl Panel {
                 }
             }
             Share(id, on) => {
+                // Only a rendered history card can start or revoke a grant.
+                let origin = self
+                    .visible_origins
+                    .get(&id)
+                    .ok_or_else(|| anyhow::anyhow!("记录已刷新，请重新选择"))?;
                 if on {
-                    self.review = Some(db.review(id)?);
+                    self.review = Some(db.review_card(id, Some(origin))?);
                     return Ok(());
                 }
-                db.revoke(id)?;
+                db.revoke_card(id, Some(origin))?;
                 self.message = "已撤销共享".into();
             }
             Grant(term) => {
@@ -1955,7 +1960,7 @@ impl Panel {
             }
             CardTags(id) => {
                 self.stop_wheel();
-                let snapshot = db.tag_snapshot(id)?;
+                let snapshot = db.card_tags(id, self.card_origin(id))?;
                 let (labels, _) = self.matcher.card_tags(&snapshot.tags);
                 let names = labels
                     .split_whitespace()
@@ -2247,7 +2252,7 @@ impl Panel {
         } else if matches!(a, Edit(..) | Recover) {
             let db = &self.model.read(cx).db;
             let result = if let Edit(id, _) = a {
-                db.begin_edit(id).map(|old| {
+                db.card_edit(id, self.card_origin(id)).map(|old| {
                     let body = old.body.clone();
                     let tags = old.tags.clone();
                     (old, body, tags)

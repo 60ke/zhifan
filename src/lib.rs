@@ -297,10 +297,15 @@ impl History {
     }
     /// Set the requested state even if another window changed it since rendering.
     pub fn set_favorite(&self, id: i64, on: bool) -> Result<()> {
-        let found = self
-            .0
-            .execute("UPDATE clips SET favorite=?2 WHERE id=?1", params![id, on])?;
-        ensure!(found == 1, "记录已删除，请重新选择");
+        self.set_card_favorite(id, on, None)
+    }
+    pub fn set_card_favorite(&self, id: i64, on: bool, expected: Option<&str>) -> Result<()> {
+        let found = self.0.execute(
+            "UPDATE clips SET favorite=?2 WHERE id=?1
+            AND (?3 IS NULL OR EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=?1 AND origin=?3))",
+            params![id, on, expected],
+        )?;
+        ensure!(found == 1, "记录已删除或替换，请重新选择");
         Ok(())
     }
     pub fn favorite(&self, id: i64) -> Result<()> {

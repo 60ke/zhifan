@@ -52,26 +52,29 @@ pub enum Term {
 
 pub struct Review {
     id: i64,
+    origin: String,
     pub body: String,
     pub tags: String,
 }
 
 impl History {
     pub fn review(&self, id: i64) -> Result<Review> {
+        self.review_card(id, None)
+    }
+
+    pub fn review_card(&self, id: i64, expected: Option<&str>) -> Result<Review> {
         ensure!(
             self.setting("mcp").as_deref() == Some("on"),
             "请先在设置中启用 MCP"
         );
-        ensure!(!self.is_image(id)?, "图片不能共享");
-        Ok(self
-            .0
-            .query_row("SELECT body,tags FROM clips WHERE id=?", [id], |r| {
-                Ok(Review {
-                    id,
-                    body: r.get(0)?,
-                    tags: r.get(1)?,
-                })
-            })?)
+        let row = self.card_edit(id, expected)?;
+        ensure!(!row.image, "图片不能共享");
+        Ok(Review {
+            id,
+            origin: row.origin,
+            body: row.body,
+            tags: row.tags,
+        })
     }
     pub fn grant(&self, review: &Review, term: Term) -> Result<()> {
         let seconds = match term {
@@ -82,20 +85,28 @@ impl History {
         let updated=self.0.execute(
             "UPDATE clips SET shared=(?1=0), share_until=CASE WHEN ?1>0 THEN unixepoch()+?1 ELSE 0 END
              WHERE id=?2 AND body=?3 AND tags=?4 AND NOT EXISTS(SELECT 1 FROM images WHERE id=?2)
+             AND EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=?2 AND origin=?5)
              AND (favorite OR created>=unixepoch()-86400*COALESCE(
                 (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention'
                  AND value IN ('7','30','90')),1000000))
              AND (SELECT value FROM settings WHERE key='mcp')='on'",
-            params![seconds,review.id,review.body,review.tags])?;
+            params![seconds,review.id,review.body,review.tags,review.origin])?;
         ensure!(
             updated == 1,
-            "请检查记录内容、保留期限与 MCP 设置后重新确认"
+            "未共享，请返回列表重新核对记录、保留期限与 MCP 设置"
         );
         Ok(())
     }
     pub fn revoke(&self, id: i64) -> Result<()> {
-        self.0
-            .execute("UPDATE clips SET shared=0,share_until=0 WHERE id=?", [id])?;
+        self.revoke_card(id, None)
+    }
+    pub fn revoke_card(&self, id: i64, expected: Option<&str>) -> Result<()> {
+        let changed = self.0.execute(
+            "UPDATE clips SET shared=0,share_until=0 WHERE id=?1
+            AND (?2 IS NULL OR EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=?1 AND origin=?2))",
+            params![id, expected],
+        )?;
+        ensure!(changed == 1, "记录已删除或替换，请重新选择");
         Ok(())
     }
     pub fn revoke_all(&self) -> Result<usize> {
@@ -123,6 +134,38 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identical_replacement_cannot_inherit_an_open_review_or_card_actions() -> Result<()> {
+        let h = History::open(Connection::open_in_memory()?)?;
+        h.set("mcp", "on")?;
+        let id = h.save(None, "same", "same")?;
+        let review = h.review(id)?;
+        let old = Some(review.origin.as_str());
+        h.delete(id)?;
+        h.0.execute(
+            "INSERT INTO clips(id,body,tags) VALUES(?,'same','same')",
+            [id],
+        )?;
+        for term in [Term::QuarterHour, Term::Hour, Term::UntilRevoked] {
+            assert!(h.grant(&review, term).is_err());
+        }
+        assert!(h.shared_query("")?.is_empty());
+        assert!(h.review_card(id, old).is_err());
+        assert!(h.card_edit(id, old).is_err());
+        assert!(h.card_tags(id, old).is_err());
+        assert!(h.set_card_favorite(id, true, old).is_err());
+        assert!(!h.is_favorite(id)?);
+        let fresh = h.review(id)?;
+        let current = Some(fresh.origin.as_str());
+        h.set_card_favorite(id, true, current)?;
+        h.grant(&fresh, Term::Hour)?;
+        assert!(h.revoke_card(id, old).is_err());
+        assert_eq!(h.shared_query("")?.len(), 1);
+        h.revoke_card(id, current)?;
+        assert!(h.shared_query("")?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn longer_retention_does_not_grant_access_again() -> Result<()> {
         let h = History::open(Connection::open_in_memory()?)?;

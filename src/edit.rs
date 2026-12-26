@@ -85,12 +85,26 @@ impl History {
         )?)
     }
 
-    pub fn card_content(&self, id: i64, expected: Option<&str>) -> Result<(String, bool, String)> {
+    pub fn card_tags(&self, id: i64, expected: Option<&str>) -> Result<TagSnapshot> {
+        let snapshot = self.tag_snapshot(id)?;
+        ensure!(
+            expected.is_none_or(|origin| origin == snapshot.origin),
+            "记录已替换，请重新选择"
+        );
+        Ok(snapshot)
+    }
+
+    pub fn card_edit(&self, id: i64, expected: Option<&str>) -> Result<Snapshot> {
         let row = self.begin_edit(id)?;
         ensure!(
             expected.is_none_or(|origin| origin == row.origin),
             "记录已替换，请重新选择"
         );
+        Ok(row)
+    }
+
+    pub fn card_content(&self, id: i64, expected: Option<&str>) -> Result<(String, bool, String)> {
+        let row = self.card_edit(id, expected)?;
         Ok((row.body, row.image, row.origin))
     }
 
