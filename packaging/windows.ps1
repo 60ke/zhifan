@@ -25,6 +25,8 @@ try {
         if ($LASTEXITCODE -ne 0 -or $actual -cne "zhifan $version") {
             throw "Package version mismatch"
         }
+        & (Join-Path $check.FullName "zhifan.exe") --self-test
+        if ($LASTEXITCODE -ne 0) { throw "Package self-test failed" }
     } finally {
         Remove-Item -LiteralPath $check.FullName -Recurse -Force
     }

@@ -43,5 +43,6 @@ ditto -x -k "$stage/$name" "$check"
 codesign --verify --strict "$check/知返.app"
 actual=$("$check/知返.app/Contents/MacOS/zhifan" --version)
 [[ "$actual" == "zhifan $version" ]] || { echo "Package version mismatch" >&2; exit 1; }
+"$check/知返.app/Contents/MacOS/zhifan" --self-test
 (cd "$stage" && shasum -a 256 "$name" | tee "$name.sha256")
 echo "$stage"

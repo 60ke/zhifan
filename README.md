@@ -393,7 +393,13 @@ Debian 开发包版本采用 `0.1.0~dev.<构建时间>+git<提交前12位>`。�
 
 在 Debian 上可用普通用户执行 `python3 tests/deb-upgrade.py 旧版.deb 新版.deb`，仅使用可信的本地知返包。测试在临时目录内运行 dpkg，使用当前系统的依赖版本和运行库，验证安装、升级、清除、重装、桌面入口、导出校验以及历史和设置是否保留。默认用旧版的 `--import` 导入合成数据。测试不支持导入命令的最早开发包时，在两个路径前加 `--legacy-schema`，按最早版本的数据库结构写入测试数据。此测试不覆盖全新系统的依赖下载和图形桌面集成。
 
-三个平台的打包脚本会解包并核对程序版本，成功后在包旁生成 `.sha256` 文件。在输出目录运行 `sha256sum -c 包文件.deb.sha256` 或 macOS 的 `shasum -a 256 -c 包文件.zip.sha256`。Windows 用 `Get-FileHash -Algorithm SHA256 包文件.zip` 对照清单。
+### 离线自检
+
+运行 `zhifan --self-test`，Windows 用 `.\zhifan.exe --self-test`，macOS 可用 `/Applications/知返.app/Contents/MacOS/zhifan --self-test`。程序在临时目录创建测试库，写入带标签的中文文本和内置 B0 图标，校验备份、恢复、重复导入、收藏搜索及图片回读，并检查共享设置和授权未随备份恢复。成功时输出 `zhifan self-test OK`，失败时返回非零退出码。
+
+自检无需联网或打开图形桌面，不读取个人历史或系统剪贴板。它需要可写的系统临时目录。窗口、快捷键、托盘及直接粘贴仍需在对应桌面环境中验证。
+
+三个平台的打包脚本会解包、核对程序版本并运行离线自检，成功后在包旁生成 `.sha256` 文件。在输出目录运行 `sha256sum -c 包文件.deb.sha256` 或 macOS 的 `shasum -a 256 -c 包文件.zip.sha256`。Windows 用 `Get-FileHash -Algorithm SHA256 包文件.zip` 对照清单。
 
 ### 快捷操作
 

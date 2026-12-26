@@ -62,6 +62,7 @@ actual=$(env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH XDG_DATA_HOME="$(r
 [[ "$(dpkg-deb -f "$work/$name" Version)" == "$version" ]]
 build=$(env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH XDG_DATA_HOME="$(realpath "$work")/data" "$work/check/usr/bin/zhifan" --build-info)
 [[ "$build" == "zhifan $app_version (deb $version)" ]] || { echo "Build metadata mismatch" >&2; exit 1; }
+env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH XDG_DATA_HOME="$(realpath "$work")/data" "$work/check/usr/bin/zhifan" --self-test
 desktop-file-validate "$work/check/usr/share/applications/zhifan.desktop"
 mv "$work/$name" "$target/$name"
 (cd "$target" && sha256sum "$name" | tee "$name.sha256")

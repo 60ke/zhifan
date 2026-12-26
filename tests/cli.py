@@ -11,7 +11,7 @@ manifest = Path(__file__).resolve().parents[1] / "Cargo.toml"
 version = tomllib.loads(manifest.read_text())["package"]["version"]
 
 with tempfile.TemporaryDirectory() as root:
-    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root, TMPDIR=root)
     for key in ("DISPLAY", "WAYLAND_DISPLAY", "LD_LIBRARY_PATH"):
         env.pop(key, None)
 
@@ -26,6 +26,10 @@ with tempfile.TemporaryDirectory() as root:
         return result.stderr if error else result.stdout
 
     assert run("-V") == run("--version") == f"zhifan {version}\n"
+    assert run("--self-test") == "zhifan self-test OK\n"
+    env["TMPDIR"] = str(Path(root) / "missing")
+    assert "无法创建自检临时目录" in run("--self-test", error=True)
+    env["TMPDIR"] = root
     build = run("--build-info")
     assert build == run("-V") or build.startswith(f"zhifan {version} (deb {version}")
     help_text = run("--help")
@@ -34,7 +38,7 @@ with tempfile.TemporaryDirectory() as root:
         assert mode in help_text
         for args in ((), ("",), ("--help",), ("-V",), ("a", "b")):
             assert "路径" in run(mode, *args, error=True)
-    for mode in ("--version", "--build-info", "--help", "--mcp", "--history", "--summon"):
+    for mode in ("--version", "--self-test", "--build-info", "--help", "--mcp", "--history", "--summon"):
         assert mode in help_text
         assert "参数过多" in run(mode, "--history", error=True)
     assert "未知选项" in run("--histroy", error=True)

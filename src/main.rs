@@ -8,6 +8,7 @@ mod output;
 mod panel;
 mod paste;
 mod recording;
+mod self_test;
 use recording::{Action as RecordAction, Session};
 #[cfg(target_os = "linux")]
 mod sway;
@@ -403,6 +404,7 @@ const HELP: &str = "知返 · Zhifan
   --export-recoverable FILE      导出可恢复的记录并列出遗漏项
   -h, --help                     查看帮助
   -V, --version                  查看版本
+  --self-test                    使用临时数据离线自检
   --build-info                   查看版本及 Debian 构建信息
 
 导出文件含明文剪贴板内容，请妥善保管。";
@@ -441,6 +443,11 @@ fn main() -> anyhow::Result<()> {
             }
             "--version" | "-V" => {
                 println!("zhifan {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--self-test" => {
+                self_test::run()?;
+                println!("zhifan self-test OK");
                 return Ok(());
             }
             "--build-info" => {
