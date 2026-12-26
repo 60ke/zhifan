@@ -1441,6 +1441,13 @@ impl Render for Panel {
                 if p.picker.is_some() {
                     if key == "escape" {
                         p.pick(picker::Action::Cancel, w, cx);
+                    } else if key == "f2"
+                        && p.history
+                        && p.editing.is_none()
+                        && p.selection.mode == Mode::Off
+                        && !e.is_held
+                    {
+                        p.pick(picker::Action::Rename, w, cx);
                     }
                     return;
                 }
@@ -1734,7 +1741,7 @@ impl Render for Panel {
                     }),
                 )
                 .child(
-                    view.render(btn, card, accent, muted)
+                    view.render(btn, card, accent, muted, w.viewport_size().width < px(640.))
                         .w(px(700.))
                         .max_w_full()
                         .max_h_full()

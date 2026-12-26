@@ -4,6 +4,8 @@
 
 ## 历史窗口实测
 
+[浮岛标签改名](runtime-tag-rename.png)展示了将 ux 合并到 design 前的核对页。另见 [360 × 300 标签列表](runtime-tags-narrow.png)。
+
 [夜航合并预览](runtime-merge.png)把四条设计记录按列表顺序排列，用空行分隔。在 [360 × 300 的窄窗口](runtime-merge-narrow.png)中也可以反转顺序、切换分隔符和确认复制。
 
 [雾白文本预览](runtime-reader.png)展示了在长文中搜索 MCP 后的第一处命中。按 F3 切换到下一处，按 Ctrl+C 复制选区，按 Enter 复制全文。

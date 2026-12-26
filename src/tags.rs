@@ -1,6 +1,8 @@
 //! Build an on-demand snapshot. Do not duplicate tags in a persistent index.
+mod rename;
 use crate::{History, search::literal};
 use anyhow::{Result, ensure};
+pub use rename::Rename;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,

@@ -101,6 +101,15 @@ cargo run --locked
 - 从列表进入，选择最多 16 个标签，点击「应用筛选」。保留原有关键词、收藏和类型条件，筛选时忽略大小写。只希望移除标签条件时，点击「清空选择」后应用。
 - 从编辑器或批量标签页点「已有标签」，选好后点「填入标签」。单条编辑仍需保存，批量整理仍需选择添加或移除。批量移除按原始拼写匹配。
 
+#### 统一改名与合并标签
+
+在「全部历史」打开「浏览标签」，选中一个标签，或输入原名称的完整拼写。点击「重命名」或按 F2，输入一个新名称。按 Enter [核对影响范围](design/runtime-tag-rename.png)，点击「确认改名」或「确认合并」后才会写入。Esc 返回上一步。
+
+- **范围包括全部历史**，即使当前只显示收藏或部分搜索结果。改名区分大小写，只匹配完整标签。例如将 `ux` 合并到 `design` 时，`UX` 和 `ux2` 保持原样，原来同时含有 `ux` 与 `design` 的记录只保留一个 `design`。
+- 核对页显示要修改的记录数、同时包含两种标签的记录数及将撤销的 MCP 共享数。只撤销标签发生修改的记录的授权。正文、图片、收藏和历史排序保持不变。
+- 核对后若原标签的成员、相关记录或目标标签的记录数发生变化，整批取消，请重新核对。改名后任一记录的标签超过 512 字节时，整批保留原样。
+- 当前历史窗口已应用的同拼写标签条件会随改名更新，关键词仍然保留。快捷面板、编辑器和批量标签输入框中的标签选择器仅用于筛选或填入。
+
 ### 批量整理
 
 在「全部历史」点「多选」，或按住 Ctrl（macOS 可用 ⌘）点一条记录。单击切换选中状态，按住 Shift 再点另一条可以连续选择。宽窗口单行显示内容、标签、时间和操作，窄窗口自动换为双行。快捷面板保持单击复制。
@@ -280,6 +289,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py tar
 # 检查实际 60 秒撤销期限
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/rename.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan

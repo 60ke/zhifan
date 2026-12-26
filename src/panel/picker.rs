@@ -1,4 +1,5 @@
-//! Reuse a tag from a read-only catalog. Only Apply changes the underlying input.
+//! The history picker can also launch a separate reviewed rename.
+mod rename;
 use super::*;
 use zhifan::tags::{self, Tag};
 
@@ -6,6 +7,9 @@ const PAGE: usize = 36;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Open,
+    Rename,
+    Check,
+    Commit,
     Cancel,
     Toggle(usize),
     Unpick(usize),
@@ -25,6 +29,8 @@ pub(super) struct Picker {
     _lifetime: Arc<()>,
     filter: Option<Task<()>>,
     submit: bool,
+    can_manage: bool,
+    rename: Option<rename::Form>,
 }
 
 impl Panel {
@@ -78,6 +84,8 @@ impl Panel {
             _lifetime: lifetime,
             filter: None,
             submit: false,
+            can_manage: self.history && self.editing.is_none() && self.selection.mode == Mode::Off,
+            rename: None,
         });
         cx.spawn_in(w, async move |weak, cx| {
             let cancel = alive.clone();
@@ -167,9 +175,13 @@ impl Panel {
             return;
         }
         let Some(view) = &mut self.picker else { return };
+        if view.rename.is_some() || matches!(action, Rename | Check | Commit) {
+            self.rename_action(action, w, cx);
+            return;
+        }
         view.submit = false;
         match action {
-            Open => unreachable!(),
+            Open | Rename | Check | Commit => unreachable!(),
             Toggle(i) => {
                 let Some(tag) = view.data.as_ref().and_then(|data| data.get(i)) else {
                     return;
@@ -245,8 +257,12 @@ impl Picker {
         card: u32,
         accent: u32,
         muted: u32,
+        narrow: bool,
     ) -> Div {
         use self::Action::*;
+        if let Some(form) = &self.rename {
+            return form.render(btn, accent, muted, &self.error);
+        }
         let line = || div().flex().items_center().gap_2().flex_wrap();
         let chip = |label: &str, a| {
             btn(label, Command::Pick(a))
@@ -274,7 +290,7 @@ impl Picker {
             .as_ref()
             .map_or(2, |data| data.len().min(PAGE).div_ceil(6).max(1));
         let mut page = div()
-            .h(px(146. + rows as f32 * 40.))
+            .h(px(146. + rows as f32 * 40. + if narrow { 80. } else { 0. }))
             .flex()
             .flex_col()
             .gap_2()
@@ -313,6 +329,9 @@ impl Picker {
                         "全部历史 · 按原拼写计数，筛选忽略大小写"
                     } else {
                         "全部历史 · 按原拼写计数，填入后可继续编辑"
+                    })
+                    .when(self.can_manage, |s| {
+                        s.child(btn("重命名 · F2", Command::Pick(Rename)).text_color(rgb(accent)))
                     })
                     .when(pages > 1, |s| {
                         s.when(self.page > 0, |s| {
