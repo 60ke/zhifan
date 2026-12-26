@@ -33,7 +33,7 @@ const TYPES: [(&str, Kind); 6] = [
 enum ListMenu {
     Types(usize),
     Tags {
-        id: i64,
+        snapshot: zhifan::edit::TagSnapshot,
         names: Vec<String>,
         index: usize,
     },
@@ -1143,8 +1143,19 @@ impl Panel {
             .push((self.criteria.clone(), self.anchor_for(id)));
     }
 
+    fn reject_stale_menu(&mut self) {
+        self.list_menu = None;
+        self.location_missing = true;
+        self.message = "记录或标签已变化，请重新选择".into();
+    }
+
     fn tag_menu_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(ListMenu::Tags { id, names, index }) = &mut self.list_menu else {
+        let Some(ListMenu::Tags {
+            snapshot,
+            names,
+            index,
+        }) = &mut self.list_menu
+        else {
             return;
         };
         let last = names.len().saturating_sub(1);
@@ -1154,24 +1165,22 @@ impl Panel {
             "right" | "down" => *index = (*index + 1).min(last),
             "home" => *index = 0,
             "end" => *index = last,
-            "t" => {
-                let id = *id;
-                self.list_menu = None;
-                if self.active_clip() == Some(id) {
+            "t" | "enter" | "space" => {
+                let id = snapshot.id();
+                let tag = names.get(*index).cloned();
+                if self.active_clip() != Some(id) {
+                    self.reject_stale_menu();
+                } else if key == "t" {
+                    // trigger checks the exact snapshot it will open for editing.
                     self.trigger(Edit(id, true), w, cx);
                 } else {
-                    self.message = "当前记录已变化，请重新选择".into();
-                }
-            }
-            "enter" | "space" => {
-                let id = *id;
-                let tag = names.get(*index).cloned();
-                self.list_menu = None;
-                if let Some(tag) = tag {
-                    if self.active_clip() == Some(id) {
+                    let Some(ListMenu::Tags { snapshot, .. }) = self.list_menu.take() else {
+                        return;
+                    };
+                    if self.model.read(cx).db.tag_snapshot(id).ok().as_ref() != Some(&snapshot) {
+                        self.reject_stale_menu();
+                    } else if let Some(tag) = tag {
                         self.browse_tag(id, &tag, w, cx);
-                    } else {
-                        self.message = "当前记录已变化，请重新选择".into();
                     }
                 }
             }
@@ -1394,6 +1403,7 @@ impl Panel {
                             let follow_head = old == 0
                                 && p.selection.mode == Mode::Off
                                 && p.saved_results.is_empty()
+                                && !matches!(p.list_menu, Some(ListMenu::Tags { .. }))
                                 && p.preview.is_none()
                                 && p.editing.is_none();
                             let located = ids.iter().position(|&i| i == id);
@@ -1893,15 +1903,15 @@ impl Panel {
             }
             CardTags(id) => {
                 self.stop_wheel();
-                let clip = Search::default().preview(db, id)?;
-                let (labels, _) = self.matcher.card_tags(&clip.tags);
+                let snapshot = db.tag_snapshot(id)?;
+                let (labels, _) = self.matcher.card_tags(&snapshot.tags);
                 let names = labels
                     .split_whitespace()
                     .filter_map(|label| label.strip_prefix('#'))
                     .map(str::to_owned)
                     .collect();
                 self.list_menu = Some(ListMenu::Tags {
-                    id,
+                    snapshot,
                     names,
                     index: 0,
                 });
@@ -2127,7 +2137,7 @@ impl Panel {
             editor.saving_image = None;
         }
         self.seek.clear();
-        self.list_menu = None;
+        let menu = self.list_menu.take();
         // Resolve rapid navigation against the source window's page size and result IDs
         // before transferring the selection. Never forward a pending copy.
         if a == SwitchWindow
@@ -2192,6 +2202,15 @@ impl Panel {
             } else {
                 db.load_draft(self.history)
             };
+            if let Some(ListMenu::Tags { snapshot, .. }) = menu
+                && !result
+                    .as_ref()
+                    .is_ok_and(|(original, _, _)| snapshot.matches(original))
+            {
+                self.reject_stale_menu();
+                cx.notify();
+                return;
+            }
             let (original, text, labels) = match result {
                 Ok(v) => v,
                 Err(e) => {

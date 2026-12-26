@@ -20,6 +20,24 @@ pub struct Snapshot {
     recorded: (i64, i64),
 }
 
+/// Only retain what the tag menu displays and the stable record identity.
+#[derive(PartialEq, Eq)]
+pub struct TagSnapshot {
+    id: i64,
+    origin: String,
+    pub tags: String,
+}
+
+impl TagSnapshot {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    pub fn matches(&self, edit: &Snapshot) -> bool {
+        self.id == edit.id && self.origin == edit.origin && self.tags == edit.tags
+    }
+}
+
 impl Snapshot {
     pub fn id(&self) -> i64 {
         self.id
@@ -53,6 +71,20 @@ fn additions_only(old: &str, edited: &str) -> bool {
 }
 
 impl History {
+    pub fn tag_snapshot(&self, id: i64) -> Result<TagSnapshot> {
+        Ok(self.0.query_row(
+            "SELECT origin,tags FROM clips JOIN archive_ids ON clip_id=id WHERE id=?",
+            [id],
+            |r| {
+                Ok(TagSnapshot {
+                    id,
+                    origin: r.get(0)?,
+                    tags: r.get(1)?,
+                })
+            },
+        )?)
+    }
+
     pub fn begin_edit(&self, id: i64) -> Result<Snapshot> {
         self.0
             .query_row(
@@ -190,6 +222,29 @@ impl History {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn tag_menu_tracks_origin_and_labels_only() -> Result<()> {
+        let db = History::open(Connection::open_in_memory()?)?;
+        let id = db.save(None, "initial", "设计")?;
+        let menu = db.tag_snapshot(id)?;
+        db.save(Some(id), "updated", "设计")?;
+        db.set_favorite(id, true)?;
+        assert!(menu.matches(&db.begin_edit(id)?));
+        assert!(menu == db.tag_snapshot(id)?);
+        db.save(Some(id), "updated", "设计 工作")?;
+        assert!(!menu.matches(&db.begin_edit(id)?));
+        assert!(menu != db.tag_snapshot(id)?);
+        db.delete(id)?;
+        assert!(db.tag_snapshot(id).is_err());
+        db.0.execute(
+            "INSERT INTO clips(id,body,tags) VALUES(?,'initial','设计')",
+            [id],
+        )?;
+        assert!(!menu.matches(&db.begin_edit(id)?));
+        assert!(menu != db.tag_snapshot(id)?);
+        Ok(())
+    }
 
     #[test]
     fn concurrent_additions_keep_order_and_revoke_only_on_change() -> Result<()> {
