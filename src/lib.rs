@@ -8,6 +8,7 @@ mod recovery;
 pub mod search;
 pub mod sharing;
 pub mod tags;
+mod thumbnail;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::PathBuf;
@@ -127,40 +128,22 @@ impl CheckedPng {
         bytes: Vec<u8>,
         keep: impl Fn() -> bool,
     ) -> Result<(Self, image::RgbaImage)> {
+        Self::decode_sized_while(bytes, None, keep)
+    }
+
+    /// Bound the display raster without changing the bytes used for copying.
+    pub fn decode_sized_while(
+        bytes: Vec<u8>,
+        edge: Option<u32>,
+        keep: impl Fn() -> bool,
+    ) -> Result<(Self, image::RgbaImage)> {
         use png::Transformations as T;
         ensure!(keep(), "图片请求已取消");
         let mut reader = png_reader(&bytes, T::ALPHA | T::STRIP_16)?;
-        let mut data = vec![0; reader.output_buffer_size().context("图片尺寸超限")?];
-        let (width, height) = reader.info().size();
-        let color = reader.output_color_type().0;
-        if reader.info().interlaced {
-            // Let the decoder assemble the Adam7 passes.
-            reader.next_frame(&mut data).context("PNG 像素数据损坏")?;
-        } else {
-            let stride = reader.output_line_size(width).context("图片尺寸超限")?;
-            for row in data.chunks_exact_mut(stride) {
-                ensure!(keep(), "图片请求已取消");
-                reader
-                    .read_row(row)
-                    .context("PNG 像素数据损坏")?
-                    .context("PNG 缺少像素行")?;
-            }
-            // Flush the last IDAT before checking the rest of the stream.
-            ensure!(
-                reader.next_row().context("PNG 像素数据损坏")?.is_none(),
-                "PNG 像素行超限"
-            );
-        }
+        let pixels = thumbnail::decode(&mut reader, edge, &keep)?;
         ensure!(keep(), "图片请求已取消");
         reader.finish().context("PNG 不完整或校验失败")?;
         drop(reader);
-        let pixels = match color {
-            png::ColorType::Rgba => image::RgbaImage::from_raw(width, height, data),
-            png::ColorType::GrayscaleAlpha => image::GrayAlphaImage::from_raw(width, height, data)
-                .map(|gray| image::DynamicImage::ImageLumaA8(gray).into_rgba8()),
-            _ => None,
-        }
-        .context("PNG 颜色格式无效")?;
         Ok((Self(bytes), pixels))
     }
     pub fn bytes(&self) -> &[u8] {

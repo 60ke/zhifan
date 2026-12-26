@@ -311,15 +311,8 @@ fn decode_while(
     edge: Option<u32>,
     keep: impl Fn() -> bool,
 ) -> Result<(CheckedPng, image::RgbaImage)> {
-    let (original, mut pixels) = CheckedPng::decode_while(bytes, &keep)?;
+    let (original, mut pixels) = CheckedPng::decode_sized_while(bytes, edge, &keep)?;
     anyhow::ensure!(keep(), "图片请求已取消");
-    if let Some(edge) = edge
-        && pixels.width().max(pixels.height()) > edge
-    {
-        pixels = image::DynamicImage::ImageRgba8(pixels)
-            .thumbnail(edge, edge)
-            .into_rgba8();
-    }
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
