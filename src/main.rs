@@ -65,7 +65,7 @@ struct Model {
     #[cfg(target_os = "linux")]
     x11: Option<x11_capture::Watch>,
     windows: [Option<(AnyWindowHandle, WeakEntity<panel::Panel>)>; 2],
-    output: output::ImageWriter,
+    output: output::ClipboardWriter,
     db: History,
     version: Option<i64>,
     day: chrono::NaiveDate,

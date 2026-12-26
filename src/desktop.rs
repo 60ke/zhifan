@@ -1,4 +1,5 @@
 // X11-only integration. Wayland compositors must mediate global shortcuts and input.
+use crate::output::Selection;
 use anyhow::{Result, ensure};
 
 use std::sync::Arc;
@@ -283,7 +284,7 @@ impl Desktop {
         if target == self.panel {
             if let Some(previous) = self.target.take().or(self.toggle_return.take()) {
                 // Even if the old target closed, the toggle still hides us.
-                let _ = self.restore(previous, false);
+                let _ = self.restore(previous, None);
             }
             return Ok(false);
         }
@@ -348,14 +349,14 @@ impl Desktop {
         self.target.is_some()
     }
 
-    pub fn dismiss(&mut self, paste: bool) -> Result<()> {
+    pub fn dismiss(&mut self, paste: Option<Selection>) -> Result<()> {
         let Some(target) = self.target.take() else {
             return Ok(());
         };
         self.restore(target, paste)
     }
 
-    fn restore(&self, target: Window, paste: bool) -> Result<()> {
+    fn restore(&self, target: Window, paste: Option<Selection>) -> Result<()> {
         let c = &self.conn;
         ensure!(
             c.get_input_focus()?.reply()?.focus == self.panel,
@@ -367,9 +368,9 @@ impl Desktop {
         );
         c.set_input_focus(InputFocus::POINTER_ROOT, target, x11rb::CURRENT_TIME)?
             .check()?;
-        if !paste {
+        let Some(selection) = paste else {
             return Ok(());
-        }
+        };
         let Shortcut { ctrl, v, key } = self
             .shortcut
             .ok_or_else(|| anyhow::anyhow!("快捷键不可用"))?;
@@ -389,6 +390,12 @@ impl Desktop {
                     "请先松开唤醒键和 V"
                 );
             }
+            // Use this connection while the server is grabbed. Reading the
+            // payload via another X client here would deadlock the server.
+            ensure!(
+                c.get_selection_owner(selection.atom)?.reply()?.owner == selection.owner,
+                "剪贴板已改变，已取消粘贴"
+            );
             for (ty, key) in [
                 (KEY_PRESS_EVENT, ctrl),
                 (KEY_PRESS_EVENT, v),
@@ -402,5 +409,93 @@ impl Desktop {
         c.ungrab_server()?;
         c.flush()?;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Content, output::ClipboardWriter};
+
+    #[test]
+    #[ignore = "requires a dedicated Xvfb with ZHIFAN_TEST_DISPLAY set"]
+    fn replaced_clipboard_cancels_paste() -> Result<()> {
+        let display = std::env::var("ZHIFAN_TEST_DISPLAY")?;
+        ensure!(!display.is_empty() && display == std::env::var("DISPLAY")?);
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots[screen].root;
+        let (other, _) = x11rb::connect(None)?;
+        let window = |c: &RustConnection| -> Result<Window> {
+            let id = c.generate_id()?;
+            c.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                id,
+                root,
+                0,
+                0,
+                100,
+                100,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS),
+            )?
+            .check()?;
+            c.map_window(id)?.check()?;
+            Ok(id)
+        };
+        let panel = window(&conn)?;
+        let target = window(&other)?;
+        let mut desktop = Desktop {
+            conn: Arc::new(conn),
+            panel,
+            root,
+            shortcut: None,
+            binding: SHORTCUTS[0],
+            target: None,
+            toggle_return: None,
+        };
+        desktop.register(SHORTCUTS[0], || Ok(()))?;
+        let mut writer = ClipboardWriter::default();
+        for content in [
+            Content::Text("知返".into()),
+            Content::png(include_bytes!("../design/B0.png").to_vec())?,
+        ] {
+            other
+                .set_input_focus(InputFocus::PARENT, panel, x11rb::CURRENT_TIME)?
+                .check()?;
+            let selection = writer.write_x11(&content)?;
+            let atom = selection.atom;
+            other
+                .set_selection_owner(target, atom, x11rb::CURRENT_TIME)?
+                .check()?;
+            desktop.target = Some(target);
+            let err = desktop.dismiss(Some(selection)).unwrap_err();
+            assert!(err.to_string().contains("剪贴板已改变"), "{err}");
+            assert!(!desktop.armed());
+            assert_eq!(other.get_selection_owner(atom)?.reply()?.owner, target);
+            assert_eq!(other.get_input_focus()?.reply()?.focus, target);
+            while let Some(event) = other.poll_for_event()? {
+                assert!(!matches!(event, Event::KeyPress(_)));
+            }
+
+            // A fresh, explicit selection can still paste after cancellation.
+            other
+                .set_input_focus(InputFocus::PARENT, panel, x11rb::CURRENT_TIME)?
+                .check()?;
+            let selection = writer.write_x11(&content)?;
+            desktop.target = Some(target);
+            desktop.dismiss(Some(selection))?;
+            desktop.conn.get_input_focus()?.reply()?;
+            let shortcut = desktop.shortcut.unwrap();
+            let mut pressed = Vec::new();
+            while let Some(event) = other.poll_for_event()? {
+                if let Event::KeyPress(key) = event {
+                    pressed.push(key.detail);
+                }
+            }
+            assert_eq!(pressed, [shortcut.ctrl, shortcut.v]);
+        }
+        Ok(())
     }
 }

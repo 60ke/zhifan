@@ -390,6 +390,8 @@ X11 通过所选快捷键唤醒后，再按一次同一快捷键可收起面板�
 
 X11 上若唤醒键注册失败，快捷面板和「记录与粘贴」设置会提示快捷键不可用。托盘的收起和打开、多屏定位仍可使用。请检查其他应用是否占用了组合键，解除占用后从托盘或应用菜单重新打开快捷面板，知返会再次尝试注册，无需重启。
 
+X11 在发送 Ctrl+V 前会确认知返仍持有系统剪贴板。如果其他应用或同步工具已接管剪贴板，知返会取消这次粘贴，保留对方的新内容。按键发出后到目标应用读取内容之间的变化无法拦截。
+
 X11 在发送粘贴前会检查修饰键、当前唤醒字母键和 V 键。若按键仍未松开，所选内容只会复制到剪贴板，松键后不会补发粘贴。Windows 和 macOS 也会检查修饰键和 V、B、Z 三个字母键。
 
 X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启用，再从目标应用按所选快捷键唤醒，松开组合键后选择内容。知返尝试恢复原窗口焦点，通过 XTEST 发送 Ctrl+V。仅适用于使用此快捷键的应用，不适用于需要 Ctrl+Shift+V 的终端。无法确认焦点或目标已关闭时请手动粘贴。通过普通点击打开的窗口和独立历史窗口只复制。使用 RandR 1.5 时会在唤醒时尝试跟随鼠标所在显示器，窗口管理器可能覆盖指定位置。
@@ -449,6 +451,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 
 ```sh
 # 在隔离的 1920×1080、24 位色深 Xvfb 中
+ZHIFAN_TEST_DISPLAY="$DISPLAY" cargo test --locked --bin zhifan replaced_clipboard_cancels_paste -- --ignored
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan

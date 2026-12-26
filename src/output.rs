@@ -1,12 +1,47 @@
 // GPUI 0.2.2 on Linux only offers text targets to other applications.
 // The X11 owner must stay alive for the lifetime of the selection.
 #[derive(Default)]
-pub struct ImageWriter {
+pub struct ClipboardWriter {
     #[cfg(target_os = "linux")]
     owner: Option<x11_clipboard::Clipboard>,
 }
 
-impl ImageWriter {
+#[cfg(target_os = "linux")]
+pub struct Selection {
+    pub atom: u32,
+    pub owner: u32,
+}
+
+impl ClipboardWriter {
+    // Retain the actual setter window ID. Sampling the current owner after
+    // writing could mistake a replacement clipboard for our own.
+    #[cfg(target_os = "linux")]
+    pub fn write_x11(&mut self, content: &crate::Content) -> anyhow::Result<Selection> {
+        let clipboard = self.x11()?;
+        let setter = &clipboard.setter;
+        let atom = setter.atoms.clipboard;
+        match content {
+            crate::Content::Text(text) => {
+                clipboard.store(atom, setter.atoms.utf8_string, text.as_bytes())?
+            }
+            crate::Content::Png(image) => {
+                clipboard.store(atom, setter.get_atom("image/png")?, image.bytes())?
+            }
+        }
+        Ok(Selection {
+            atom,
+            owner: setter.window,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11(&mut self) -> anyhow::Result<&x11_clipboard::Clipboard> {
+        if self.owner.is_none() {
+            self.owner = Some(x11_clipboard::Clipboard::new()?);
+        }
+        Ok(self.owner.as_ref().unwrap())
+    }
+
     #[cfg(target_os = "linux")]
     pub fn write(&mut self, bytes: &[u8], _: &gpui::App) -> anyhow::Result<()> {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -24,10 +59,7 @@ impl ImageWriter {
             result?;
             anyhow::ensure!(status.success(), "wl-copy 写入失败");
         } else {
-            if self.owner.is_none() {
-                self.owner = Some(x11_clipboard::Clipboard::new()?);
-            }
-            let owner = self.owner.as_ref().unwrap();
+            let owner = self.x11()?;
             let target = owner.setter.get_atom("image/png")?;
             owner.store(owner.setter.atoms.clipboard, target, bytes.to_vec())?;
         }

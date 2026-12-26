@@ -29,6 +29,13 @@ const TYPES: [(&str, Kind); 5] = [
     ("已共享", Kind::Shared),
 ];
 
+enum Dismissal {
+    Cancel,
+    Copied,
+    #[cfg(target_os = "linux")]
+    X11Paste(crate::output::Selection),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum PreviewMode {
     Text,
@@ -574,7 +581,7 @@ impl Panel {
         {
             return false;
         }
-        self.dismiss(w, false, cx);
+        self.dismiss(w, Dismissal::Cancel, cx);
         true
     }
 
@@ -881,15 +888,19 @@ impl Panel {
             self.native_target = None;
         }
     }
-    fn dismiss(&mut self, w: &mut Window, copy: bool, cx: &mut Context<Self>) {
+    fn dismiss(&mut self, w: &mut Window, action: Dismissal, cx: &mut Context<Self>) {
+        let copy = !matches!(action, Dismissal::Cancel);
         #[cfg(target_os = "linux")]
         if let Some(d) = &mut self.desktop
             && d.armed()
         {
-            let paste = copy && self.model.read(cx).db.setting("paste").as_deref() == Some("on");
+            let paste = match action {
+                Dismissal::X11Paste(selection) => Some(selection),
+                _ => None,
+            };
             if let Err(err) = d.dismiss(paste) {
                 self.message = if copy {
-                    format!("已复制，请手动粘贴 · {err}")
+                    format!("请核对剪贴板 · {err}")
                 } else {
                     err.to_string()
                 };
@@ -1410,17 +1421,27 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        match &content {
-            Content::Png(image) => self
-                .model
-                .update(cx, |m, cx| m.output.write(image.bytes(), cx))?,
-            Content::Text(body) => cx.write_to_clipboard(ClipboardItem::new_string(body.clone())),
-        }
+        let action = self.model.update(cx, |m, cx| -> anyhow::Result<_> {
+            #[cfg(target_os = "linux")]
+            if dismiss
+                && self.desktop.as_ref().is_some_and(|d| d.armed())
+                && m.db.setting("paste").as_deref() == Some("on")
+            {
+                return Ok(Dismissal::X11Paste(m.output.write_x11(&content)?));
+            }
+            match &content {
+                Content::Png(image) => m.output.write(image.bytes(), cx)?,
+                Content::Text(body) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()))
+                }
+            }
+            Ok(Dismissal::Copied)
+        })?;
         self.model.update(cx, |m, _| m.last = Some(content));
         self.message = "已复制".into();
         if dismiss {
             self.preview = None;
-            self.dismiss(w, true, cx);
+            self.dismiss(w, action, cx);
         }
         Ok(())
     }
@@ -2080,7 +2101,7 @@ impl Panel {
             self.request_quit(cx)
         } else if matches!(a, Command::Close) {
             if self.tray_ready {
-                self.dismiss(w, false, cx)
+                self.dismiss(w, Dismissal::Cancel, cx)
             } else {
                 w.remove_window()
             }
@@ -2337,7 +2358,7 @@ impl Render for Panel {
                     } else if p.criteria.restored.is_some() {
                         p.trigger(ToggleRestored, w, cx)
                     } else {
-                        p.dismiss(w, false, cx)
+                        p.dismiss(w, Dismissal::Cancel, cx)
                     }
                     return;
                 }
