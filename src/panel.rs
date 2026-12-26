@@ -349,6 +349,8 @@ pub struct Panel {
     // Retain subpixel motion past 2^24 logical pixels in long histories.
     offset: f64,
     gesture: ScrollGesture,
+    wheel_line: f32,
+    wheel_velocity: f64,
     following_wheel: bool,
     last_frame: Option<std::time::Instant>,
     target: f64,
@@ -463,6 +465,7 @@ impl Panel {
         })
         .detach();
         cx.observe_in(&model, w, move |p, model, w, cx| {
+            p.wheel_line = wheel_line(model.read(cx).db.setting("wheel_step").as_deref());
             if let Some(previous) = &mut applied {
                 let next = dock::Dock::load(&model.read(cx).db);
                 if *previous != next {
@@ -524,6 +527,8 @@ impl Panel {
             tray_ready: false,
             hidden: false,
             refresh_on_show: false,
+            wheel_line: wheel_line(model.read(cx).db.setting("wheel_step").as_deref()),
+            wheel_velocity: 0.,
             model,
             history,
             side,
@@ -3572,7 +3577,11 @@ impl Render for Panel {
                 .replace(now)
                 .map(|previous| now.duration_since(previous))
                 .unwrap_or(Duration::from_secs_f32(1. / 60.));
-            self.offset = ease(self.offset, self.target, elapsed);
+            self.offset = if self.following_wheel {
+                wheel_frame(self.offset, self.target, &mut self.wheel_velocity, elapsed)
+            } else {
+                ease(self.offset, self.target, elapsed)
+            };
             w.request_animation_frame()
         } else {
             self.last_frame = None;
@@ -4049,13 +4058,14 @@ impl Render for Panel {
                 if p.seek.dragging() || p.seek.number.is_some() {
                     return;
                 }
-                let d = e.delta.pixel_delta(px(42.));
+                let d = e.delta.pixel_delta(px(p.wheel_line));
+                let now = std::time::Instant::now();
                 let delta = p.gesture.delta(
                     f32::from(d.x).into(),
                     f32::from(d.y).into(),
                     e.delta.precise(),
                     e.touch_phase,
-                    std::time::Instant::now(),
+                    now,
                 );
                 if delta == 0. || !delta.is_finite() {
                     return;
@@ -4068,6 +4078,15 @@ impl Render for Panel {
                 }
                 if target != p.offset {
                     p.images.list_copy = None;
+                }
+                // Preserve momentum across detents, but never carry it through
+                // a reversal, a touchpad takeover or a keyboard animation.
+                if !p.following_wheel
+                    || p.last_frame.is_none()
+                    || (p.target - p.offset) * delta > 0.
+                {
+                    p.wheel_velocity = 0.;
+                    p.last_frame = Some(now);
                 }
                 p.target = target;
                 p.selection.finish_range();
@@ -4389,7 +4408,33 @@ fn tag_at(labels: &str, index: usize) -> Option<&str> {
         .filter(|tag| !tag.is_empty())
 }
 
-// Decay by elapsed time so fast refresh rates do not shorten the wheel animation.
+fn wheel_line(setting: Option<&str>) -> f32 {
+    match setting {
+        Some("fine") => 21.,
+        Some("fast") => 84.,
+        _ => 42.,
+    }
+}
+
+// Exact critically damped motion in logical pixels. A detent changes the
+// destination without a step in velocity. Clamp after layout/extent changes
+// so even a fast burst cannot overshoot the last visible row.
+fn wheel_frame(current: f64, target: f64, velocity: &mut f64, elapsed: Duration) -> f64 {
+    const RATE: f64 = 40.;
+    let dt = elapsed.as_secs_f64().min(0.05);
+    let distance = target - current;
+    let decay = (-RATE * dt).exp();
+    let slope = RATE * distance - *velocity;
+    let next = target - (distance + slope * dt) * decay;
+    *velocity = (*velocity + RATE * slope * dt) * decay;
+    let bounded = next.clamp(current.min(target), current.max(target));
+    if bounded == target || bounded != next {
+        *velocity = 0.;
+    }
+    bounded
+}
+
+// Keyboard moves use a direct exponential approach.
 fn ease(current: f64, target: f64, elapsed: Duration) -> f64 {
     let dt = elapsed.as_secs_f64().min(0.05);
     current + (target - current) * (1. - (-dt / 0.043).exp())
@@ -4523,6 +4568,55 @@ mod tests {
         assert_eq!(replay(&["end", "right", "left"], 9), 8);
         assert_eq!(replay(&["pagedown", "pagedown", "pageup"], 9), 3);
         assert_eq!(replay(&["end", "pageup", "home", "down"], 0), 0);
+    }
+
+    #[test]
+    fn wheel_starts_gently_and_matches_across_frame_rates() {
+        for fps in [30, 60, 90, 120, 144, 240] {
+            let mut v = 0.;
+            let mut pos = 0.;
+            let dt = Duration::from_secs_f64(1. / fps as f64);
+            for frame in 0..fps / 6 {
+                let next = super::wheel_frame(pos, 300., &mut v, dt);
+                assert!(next > pos && next <= 300.);
+                if frame == 0 && fps >= 60 {
+                    assert!(next < 45.);
+                }
+                pos = next;
+            }
+            assert!((pos - 297.073).abs() < 0.02, "{fps} Hz: {pos}");
+        }
+    }
+
+    #[test]
+    fn wheel_step_respects_pixels_and_never_overshoots() {
+        use gpui::{ScrollDelta, point, px};
+        for (setting, amount) in [
+            (None, 126.),
+            (Some("fine"), 63.),
+            (Some("fast"), 252.),
+            (Some("unknown"), 126.),
+        ] {
+            let line = px(super::wheel_line(setting));
+            assert_eq!(
+                ScrollDelta::Lines(point(0., 3.)).pixel_delta(line).y,
+                px(amount)
+            );
+            assert_eq!(
+                ScrollDelta::Pixels(point(px(0.), px(0.25)))
+                    .pixel_delta(line)
+                    .y,
+                px(0.25)
+            );
+        }
+        let mut v = 30000.;
+        assert_eq!(
+            super::wheel_frame(50., 51., &mut v, Duration::from_millis(12)),
+            51.
+        );
+        assert_eq!(v, 0.);
+        assert_eq!(super::wheel_frame(51., 0., &mut v, Duration::ZERO), 51.);
+        assert!(super::wheel_frame(51., 0., &mut v, Duration::from_millis(8)) < 51.);
     }
 
     #[test]

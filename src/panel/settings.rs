@@ -507,9 +507,19 @@ impl Panel {
                     "length",
                     &[("1.0", "100%"), ("0.8", "80%"), ("0.6", "60%")],
                 ))
-                .when(wide || height >= 510., |s| {
-                    s.child(help("调整会即时应用到快捷面板。小屏幕会保留最小操作区域。"))
-                });
+                .child(
+                    row().child(label("滚轮步幅")).children(
+                        [("fine", "精细"), ("normal", "标准"), ("fast", "快速")]
+                            .into_iter()
+                            .map(|(key, name)| {
+                                selected(
+                                    name,
+                                    Set("wheel_step", key),
+                                    self.wheel_line == wheel_line(Some(key)),
+                                )
+                            }),
+                    ),
+                );
             if let Some(previews) = previews {
                 row()
                     .justify_center()

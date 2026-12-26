@@ -68,6 +68,10 @@ def check(path):
         key("Control_L", "comma")
         key("Shift_L", "Tab")
         key("Return")
+        assert db.execute("SELECT value FROM settings WHERE key='wheel_step'").fetchone() == ("fast",)
+        for _ in range(4):  # new action resets keyboard focus
+            key("Shift_L", "Tab")
+        key("Return")
         assert db.execute("SELECT value FROM settings WHERE key='length'").fetchone() == ("0.6",)
         key("Control_L", "Tab")
         key("Control_L", "Tab")

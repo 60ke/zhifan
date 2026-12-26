@@ -233,6 +233,10 @@ cargo run --locked
 
 ### 滚动与快捷复制
 
+在[设置 → 外观与停靠](design/runtime-settings.png)中调整「滚轮步幅」。精细档每次移动标准档的一半，适合逐条核对。标准档保留原来的距离。快速档每次移动两倍距离，适合浏览长列表。选择后立即应用到快捷面板和历史窗口，重启后保留。系统按像素上报的触控板手势不受步幅影响。
+
+滚轮起步时逐渐加速，连续向同一方向滚动会延续当前速度。反向滚动从眼前的位置开始，放弃之前尚未滚完的距离。
+
 在快捷面板或历史列表中，另一窗口删除当前记录、改动标签使其不再匹配，或限时共享到期使它移出「已共享」时，刷新后会提示重新选择。此时滚轮只浏览列表，回车和 Ctrl+C 不会复制相邻记录。可用方向键或定位条重新选择。
 
 已有选中记录时，选中框跟随滚动中的画面。选中卡片的中心滑出视口后，选中框会移到最近的可见卡片。滚动途中可以用方向键、Home 或 End 接管。在滚轮动画结束前按 Ctrl+C、Enter 或 Alt+数字复制，列表会停在当前画面，快捷编号保持不变。图片校验还没完成时，继续滚动到其他位置会取消这次复制。触控板按像素滚动。连续斜滑时，横纵位移接近会沿用当前主方向，避免列表来回晃动。明显转向或开始新手势时重新判断方向。
@@ -477,6 +481,7 @@ Linux X11 虚拟桌面验证了 360×300 窗口的设置导航、键盘滚动到
 ZHIFAN_TEST_DISPLAY="$DISPLAY" cargo test --locked --bin zhifan replaced_clipboard_cancels_paste -- --ignored
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel_step.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel_selection.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/keyboard_range.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
