@@ -2,6 +2,7 @@ mod picker;
 mod pictures;
 mod selection;
 mod settings;
+mod viewer;
 use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
@@ -51,6 +52,7 @@ enum Command {
     ReturnResults,
     Jump(usize),
     Preview(i64),
+    Zoom(viewer::Zoom),
     Filter(Kind),
 }
 
@@ -1065,7 +1067,12 @@ impl Panel {
                 self.refresh(w, cx);
                 return Ok(());
             }
+            Zoom(action) => {
+                self.images.viewer.change(action);
+                return Ok(());
+            }
             Preview(id) => {
+                self.images.viewer = viewer::Viewer::default();
                 self.preview = Some((id, db.body(id)?, db.is_image(id)?));
                 return Ok(());
             }
@@ -1471,7 +1478,18 @@ impl Render for Panel {
                     p.trigger(Locate(id), w, cx);
                     return;
                 }
-                if let Some((id, _, _)) = &p.preview {
+                if let Some((id, _, image)) = &p.preview {
+                    if *image
+                        && !mods.alt
+                        && !mods.control
+                        && !mods.platform
+                        && p.images.viewer.key(key)
+                    {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     let action = match key {
                         "space" => Back,
                         "enter" => Copy(*id),
@@ -1711,12 +1729,36 @@ impl Render for Panel {
         }
         let filtered = self.criteria != Search::default();
         if let Some((id, body, image)) = &self.preview {
-            let bar = line()
+            let mut bar = line()
+                .flex_wrap()
                 .child(btn("‹ 返回", Back))
                 .child(btn("编辑", Edit(*id, false)))
                 .child(btn("复制", Copy(*id)))
-                .when(filtered, |s| s.child(btn("定位", Locate(*id))))
-                .child(msg.clone());
+                .when(filtered, |s| s.child(btn("定位", Locate(*id))));
+            if *image {
+                use viewer::Zoom::*;
+                bar = bar
+                    .child(btn("适应", Zoom(Fit)))
+                    .child(btn("宽度", Zoom(Width)))
+                    .child(btn("1:1", Zoom(Actual)))
+                    .child(btn("−", Zoom(Out)))
+                    .child(btn("+", Zoom(In)));
+                if let Some(Some(photo)) = self.images.full(*id)
+                    && w.viewport_size().width >= px(720.)
+                {
+                    bar = bar.child(div().text_size(px(12.)).text_color(rgb(muted)).child(
+                        format!(
+                            "{} × {}   ·   {}",
+                            photo.width,
+                            photo.height,
+                            self.images.viewer.mode()
+                        ),
+                    ));
+                }
+            }
+            if !msg.is_empty() {
+                bar = bar.child(msg.clone());
+            }
             let content = div()
                 .flex_1()
                 .min_h_0()
@@ -1726,7 +1768,9 @@ impl Render for Panel {
             return root.child(bar).child(if *image {
                 self.images.request(*id, true, &m.db_path, cx);
                 match self.images.full(*id) {
-                    Some(Some(image)) => content.child(img(image.clone()).size_full()),
+                    Some(Some(image)) => {
+                        content.child(self.images.viewer.render(image.clone(), cx))
+                    }
                     Some(None) => content.child("无法读取图片"),
                     None => content.child("正在加载图片…"),
                 }
