@@ -3717,7 +3717,8 @@ impl Render for Panel {
                     if !names.is_empty() {
                         let page = tag_page(names, *index, width);
                         let multiple = page.len() < names.len();
-                        let limit = (width - 200.).clamp(92., 720.);
+                        let controls = if narrow { 156. } else { 200. };
+                        let limit = (width - controls).clamp(92., 820.);
                         bar.bg(rgb(card))
                             .when(multiple, |s| {
                                 s.child(
@@ -3727,7 +3728,19 @@ impl Render for Panel {
                             })
                             .children(page.clone().enumerate().map(|(slot, i)| {
                                 let key = TAG_KEYS[slot];
-                                item(format!("{key}  #{}", names[i]), key)
+                                let mut style = w.text_style();
+                                if i < *matches {
+                                    style.font_weight = FontWeight::SEMIBOLD;
+                                }
+                                let label = tag_caption(&names[i], |name| {
+                                    let text = format!("{key}  #{name}");
+                                    let run = style.to_run(text.len());
+                                    w.text_system()
+                                        .shape_line(text.into(), px(13.), &[run], None)
+                                        .width
+                                        <= px(limit - 18.)
+                                });
+                                item(format!("{key}  #{label}"), key)
                                     .max_w(px(limit))
                                     .truncate()
                                     .text_size(px(13.))
@@ -4449,6 +4462,31 @@ impl Render for Panel {
 
 const TAG_KEYS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
+// Keep both project prefixes and version suffixes visible. Only shorten
+// the caption, never the name used by the page or the search query.
+fn tag_caption(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if fits(name) {
+        return name.to_owned();
+    }
+    let offsets: Vec<_> = name.grapheme_indices(true).map(|(i, _)| i).collect();
+    let mut best = "…".to_owned();
+    let (mut low, mut high) = (1, offsets.len());
+    while low < high {
+        let keep = low + (high - low) / 2;
+        let head = &name[..offsets[keep / 2]];
+        let tail = &name[offsets[offsets.len() - keep.div_ceil(2)]..];
+        let candidate = format!("{head}…{tail}");
+        if fits(&candidate) {
+            best = candidate;
+            low = keep + 1;
+        } else {
+            high = keep;
+        }
+    }
+    best
+}
+
 // The menu stays one row high. Pack short labels together and give a
 // long label its own page. Rendering and number keys use the same slots.
 fn tag_page(names: &[String], selected: usize, width: f32) -> std::ops::Range<usize> {
@@ -4625,6 +4663,19 @@ fn scroll_target(offset: f64, target: f64, delta: f64, extent: f64, precise: boo
 #[cfg(test)]
 mod tests {
     use super::{Duration, ListMove, ease, scroll_target, visible_centers};
+    #[test]
+    fn tag_caption_preserves_versions_and_graphemes() {
+        use super::tag_caption;
+        use unicode_segmentation::UnicodeSegmentation;
+        let fits = |s: &str| s.graphemes(true).count() <= 5;
+        assert_eq!(tag_caption("设计", fits), "设计");
+        assert_eq!(tag_caption("知返交互设计评审稿", fits), "知返…审稿");
+        assert_eq!(tag_caption("知返交互设计发布稿", fits), "知返…布稿");
+        assert_eq!(tag_caption("👩‍💻e\u{301}12345🇨🇳2", fits), "👩‍💻e\u{301}…🇨🇳2");
+        assert_eq!(tag_caption("xx", |_| false), "…");
+        assert_eq!(tag_caption("abcdef", |s| s.len() <= 4), "…f");
+    }
+
     #[test]
     fn tag_pages_keep_one_slot_per_label_at_all_widths() {
         let mut names = vec!["开发".to_string(); 20];

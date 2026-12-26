@@ -77,6 +77,31 @@ def check(path):
     expect("two")
     print("330px: single-slot page and mouse selection OK")
 
+    key("Escape")
+    time.sleep(0.45)
+    prefix = "知返桌面客户端快捷面板交互设计"
+    draft, final = prefix + "评审稿", prefix + "发布稿"
+    with sqlite3.connect(path) as db:
+        db.executemany("UPDATE clips SET tags=? WHERE id=?", [
+            (draft + " " + final, 3), (draft, 2), (final, 1),
+        ])
+    time.sleep(1.5)
+    for target in ("one", "two"):
+        key("Home")
+        key("g")
+        if target == "one":
+            key("Next")
+            click(history, 140, 65)
+        else:
+            key("1")
+        time.sleep(0.45)
+        key("Down")
+        key("Control_L", "c")
+        expect(target)
+        key("Escape")
+        time.sleep(0.45)
+    print("330px: shortened captions still select the exact full tag")
+
 
 if __name__ == "__main__":
     run(check)

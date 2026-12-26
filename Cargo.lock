@@ -8036,6 +8036,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "wayland-client",
  "wayland-protocols 0.32.13",
  "wayland-protocols-misc",
