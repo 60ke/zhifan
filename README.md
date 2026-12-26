@@ -36,6 +36,14 @@ cargo run --locked
 - X11 和 Sway 支持即时停靠。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片和共享文本，收藏不受影响。SQLite 可能会保留已释放的文件空间供后续复用。
 
+### 重复复制
+
+「设置」中的「自动记录遇到重复」默认选「新增记录」。连续相同的内容仍会跳过。比如依次复制 A、B、A，默认保留三条。选择「移到最前（最近 100 条）」后，最近的 A 会移到 B 前面，只保留两条。
+
+- 只检查最新 100 条，不批量合并已有记录。多个副本匹配时，只移动最新的有效副本。文本逐字节比较，空格、换行和大小写都要相同。PNG 比对原始文件字节，画面相同但编码不同的图片仍分别保存。
+- 移动会更新记录时间并重新计算保留天数。记录编号、收藏、标签、图片说明及共享截止时间不变。已共享文本的更新时间会对获授权的 MCP 客户端可见。已超出保留期的未收藏记录不会因重复复制而恢复共享。
+- 手动保存、另存为新记录和导入不使用此规则。手动保存仍可创建独立副本。
+
 ### 收起与唤醒
 
 通过托盘收起面板后，已启用的剪贴板记录继续写入数据库。隐藏面板会释放缩略图和大图预览，取消未完成的列表查询，等到下次打开再合并刷新。独立的历史窗口仍可正常使用。此前停在最新一条时，唤醒后显示最新内容。浏览较早的记录时，知返会尝试按编号找回原来的选择。
@@ -212,6 +220,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tray.py target/
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan

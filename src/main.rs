@@ -140,7 +140,11 @@ impl Model {
             return;
         }
         if let Some(content) = &value {
-            match content.save(&self.db) {
+            let capture = match content {
+                Content::Text(body) => zhifan::capture::Item::Text(body),
+                Content::Png(image) => zhifan::capture::Item::Png(&image.bytes),
+            };
+            match self.db.capture(capture) {
                 Ok(_) => self.status.clear(),
                 Err(e) => {
                     self.status = e.to_string();

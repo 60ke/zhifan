@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod batch;
+pub mod capture;
 pub mod edit;
 mod recovery;
 pub mod search;
@@ -86,10 +87,10 @@ impl History {
           DELETE FROM archive_ids WHERE clip_id=OLD.id;
         END;
         INSERT INTO archive_ids SELECT id,lower(hex(randomblob(16))) FROM clips
-          WHERE NOT EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=clips.id);
-        CREATE INDEX IF NOT EXISTS clips_created ON clips(created,id);",
+          WHERE NOT EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=clips.id);",
         )?;
         sharing::migrate(&db)?;
+        capture::migrate(&db)?;
         recovery::migrate(&db)?;
         Ok(Self(db))
     }
@@ -250,7 +251,11 @@ impl History {
             (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
         ");
         matcher.append_condition(&self.0, &mut sql)?;
-        sql.push_str(" ORDER BY created DESC,id DESC LIMIT 20");
+        if capture::has_ordinal(&self.0)? {
+            sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC LIMIT 20");
+        } else {
+            sql.push_str(" ORDER BY created DESC,id DESC LIMIT 20");
+        }
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map([], Clip::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

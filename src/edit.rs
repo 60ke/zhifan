@@ -15,6 +15,8 @@ pub struct Snapshot {
     favorite: bool,
     shared: bool,
     until: i64,
+    #[serde(default)]
+    recorded: (i64, i64),
 }
 
 fn merge<'a>(field: &str, old: &str, current: &'a str, draft: &'a str) -> Result<&'a str> {
@@ -33,7 +35,7 @@ impl History {
         self.0
             .query_row(
                 "SELECT origin,body,tags,EXISTS(SELECT 1 FROM images WHERE id=clips.id),
-             favorite,shared,share_until FROM clips JOIN archive_ids ON clip_id=id WHERE id=?",
+             favorite,shared,share_until,created,ordinal FROM clips JOIN archive_ids ON clip_id=id WHERE id=?",
                 [id],
                 |r| {
                     Ok(Snapshot {
@@ -46,6 +48,7 @@ impl History {
                         favorite: r.get(4)?,
                         shared: r.get(5)?,
                         until: r.get(6)?,
+                        recorded:(r.get(7)?,r.get(8)?),
                     })
                 },
             )

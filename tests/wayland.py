@@ -140,9 +140,17 @@ async def exercise(bus, watcher, path):
     assert docked["width"] == round(max(360, output["width"] * 0.29)), docked
     assert docked["height"] == round(max(300, (output["height"] - 40) * 0.6)), docked
     assert docked["x"] + docked["width"] == output["x"] + output["width"], docked
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO settings VALUES('repeat','recent')")
+    await copy(image, "--type", "image/png")
+    await copy("知返 Wayland".encode())
+    with sqlite3.connect(path) as db:
+        assert db.execute(
+            "SELECT id FROM clips ORDER BY created DESC,ordinal DESC,id DESC"
+        ).fetchall() == [(1,), (2,), (3,)]
     await choose("退出知返")
     print(
-        "Wayland background text, PNG, primary exclusion, pause, resume and copy-back OK"
+        "Wayland background text, PNG, primary exclusion, pause, resume, copy-back and duplicate promotion OK"
     )
 
 

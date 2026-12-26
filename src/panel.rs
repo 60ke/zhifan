@@ -1695,12 +1695,15 @@ impl Render for Panel {
                 ("停靠位置", "edge", &["底部", "顶部", "左侧", "右侧"]),
                 ("面板厚度", "ratio", &["0.29", "0.22", "0.35"]),
                 ("沿边长度", "length", &["1.0", "0.8", "0.6"]),
+                ("自动记录遇到重复", "repeat", &["new", "recent"]),
             ] {
                 let current = m.db.setting(key).unwrap_or_else(|| items[0].into());
                 page = page.child(line().flex_wrap().child(title).children(items.iter().map(
                     |&v| {
                         btn(
                             match v {
+                                "new" => "新增记录",
+                                "recent" => "移到最前（最近 100 条）",
                                 "0.29" => "29%",
                                 "0.22" => "22%",
                                 "0.35" => "35%",
@@ -1714,6 +1717,9 @@ impl Render for Panel {
                         .when(current == v, |s| s.bg(rgb(card)).text_color(rgb(accent)))
                     },
                 )));
+            }
+            if m.db.setting("repeat").as_deref() == Some("recent") {
+                page=page.child(div().text_size(px(12.)).text_color(rgb(muted)).child("移到最前会更新记录时间，重新计算保留天数。已共享的文本会显示新时间，共享截止时间不变。"));
             }
             let retention =
                 m.db.setting("retention")

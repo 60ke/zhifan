@@ -8,7 +8,7 @@ repository = "https://github.com/60ke/zhifan"
 gpui = "0.2.2"
 gpui-component = "0.5.1"
 regex = "1"
-rusqlite = { version="0.37", features=["bundled","hooks","functions"] }
+rusqlite = { version="0.37", features=["bundled","hooks","functions","blob"] }
 directories = "6"
 anyhow = "1"
 rmcp = { version="1", features=["transport-io"] }

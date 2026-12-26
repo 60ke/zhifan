@@ -76,7 +76,7 @@ impl Search {
             Filter::Shared => " AND (shared=1 OR share_until>unixepoch())",
         });
         matcher.clone().append_condition(conn, &mut sql)?;
-        sql.push_str(" ORDER BY created DESC,id DESC");
+        sql.push_str(" ORDER BY created DESC,ordinal DESC,id DESC");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

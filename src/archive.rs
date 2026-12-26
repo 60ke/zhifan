@@ -124,7 +124,7 @@ impl History {
             let mut writer = BufWriter::new(temp.as_file_mut());
             writer.write_all(br#"{"format":"zhifan-1","items":["#)?;
             let mut stmt=self.0.prepare("SELECT a.origin,c.created,c.body,c.tags,c.favorite,i.png FROM clips c
-              JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id ORDER BY c.created,c.id")?;
+              JOIN archive_ids a ON a.clip_id=c.id LEFT JOIN images i ON i.id=c.id ORDER BY c.created,c.ordinal,c.id")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 ensure!(count < MAX_ITEMS, "记录数超过 10 万条");
@@ -233,7 +233,7 @@ impl History {
                 self.attach_png(id, &data)?;
             }
             tx.execute(
-                "UPDATE clips SET created=?,favorite=? WHERE id=?",
+                "UPDATE clips SET created=?,favorite=?,ordinal=0 WHERE id=?",
                 params![created as i64, item.favorite || !item.boards.is_empty(), id],
             )?;
             tx.execute(
