@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 
-from Xlib import X, XK, display
+from Xlib import X, XK, Xatom, display
 from Xlib.ext import xtest
 
 if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
@@ -101,6 +101,24 @@ with tempfile.TemporaryDirectory() as tmp:
                 wait_for(lambda: geometry(panel) == expected)
                 assert geometry(history) == original
                 assert d.get_input_focus().focus.id == history.id
+            area = d.intern_atom("_NET_WORKAREA")
+            d.screen().root.change_property(area, Xatom.CARDINAL, 32, [40, 36, 1800, 960])
+            d.sync()
+            try:
+                for x, expected in [
+                    (368, (1444, 226, 396, 571)),
+                    (322, (40, 226, 396, 571)),
+                    (230, (400, 781, 1080, 215)),
+                    (276, (400, 36, 1080, 215)),
+                ]:
+                    click(history, x, 270)
+                    wait_for(lambda: geometry(panel) == expected)
+                    assert geometry(history) == original
+                    assert d.get_input_focus().focus.id == history.id
+                print("All four edges respect the reported work area")
+            finally:
+                d.screen().root.delete_property(area)
+                d.sync()
         finally:
             app.terminate()
             app.wait(timeout=5)

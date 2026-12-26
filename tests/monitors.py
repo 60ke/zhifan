@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 
-from Xlib import X, XK, display
+from Xlib import X, XK, Xatom, display
 from Xlib.ext import xtest
 
 if not os.getenv("DISPLAY") or os.getenv("ZHIFAN_TEST_DISPLAY") != os.getenv("DISPLAY"):
@@ -59,6 +59,33 @@ with tempfile.TemporaryDirectory() as tmp:
             xtest.fake_input(d, X.KeyRelease, code)
         d.sync()
         expect(right)
+
+        def property32(name, values):
+            root.change_property(d.intern_atom(name), Xatom.CARDINAL, 32, values)
+            d.sync()
+
+        def summon_at(x, rect):
+            move(x, 450)
+            subprocess.run([sys.argv[1], "--summon"], env=env, timeout=5, check=True)
+            expect(rect)
+
+        # The current desktop has a 40px panel on the left and 48px below.
+        property32("_NET_CURRENT_DESKTOP", [1])
+        property32("_NET_WORKAREA", [0, 0, 3200, 1080, 40, 0, 3160, 1032])
+        summon_at(800, (40, 733, 1880, 299))
+        summon_at(2400, (1920, 749, 1280, 283))
+        # Per-monitor reservations override a desktop-wide work area.
+        property32("_GTK_WORKAREAS_D1", [0, 32, 1920, 1000, 1920, 56, 1230, 1024])
+        summon_at(800, (0, 742, 1920, 290))
+        summon_at(2400, (1920, 783, 1230, 297))
+        property32("_NET_CURRENT_DESKTOP", [0])
+        summon_at(800, left)
+        # A stale or malformed work area must never pull the dock off-screen.
+        property32("_NET_WORKAREA", [0, 0, 1000, 700])
+        summon_at(2400, right)
+        property32("_NET_WORKAREA", [1, 2, 3])
+        summon_at(800, left)
+        print("Desktop and monitor work areas, workspace changes and fallback OK")
     finally:
         app.terminate()
         app.wait(timeout=5)

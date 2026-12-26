@@ -32,6 +32,23 @@ pub struct Desktop {
     toggle_return: Option<Window>,
 }
 
+// Root properties use physical pixels. Clip before scaling so adjacent
+// displays and their taskbars cannot extend the chosen output.
+fn intersect_area([x, y, w, h]: [i32; 4], area: &[u32]) -> Option<[i32; 4]> {
+    let &[left, top, width, height] = area else {
+        return None;
+    };
+    let [left, top] = [left as i32, top as i32];
+    let right = left.checked_add(i32::try_from(width).ok()?)?.min(x + w);
+    let bottom = top.checked_add(i32::try_from(height).ok()?)?.min(y + h);
+    let (left, top) = (left.max(x), top.max(y));
+    // Ignore stale slivers after a monitor is moved or disconnected.
+    if right < left.saturating_add(w.min(320)) || bottom < top.saturating_add(h.min(215)) {
+        return None;
+    }
+    Some([left, top, right - left, bottom - top])
+}
+
 impl Desktop {
     fn identify(marker: &str) -> Result<(RustConnection, Window, Window)> {
         // GPUI 0.2.2's X11 HasWindowHandle panics. Identify our temporary title,
@@ -247,6 +264,46 @@ impl Desktop {
         }
     }
 
+    fn cardinals(&self, name: &str, offset: u32, count: u32) -> Option<Vec<u32>> {
+        let atom = self
+            .conn
+            .intern_atom(true, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        if atom == x11rb::NONE {
+            return None;
+        }
+        let reply = self
+            .conn
+            .get_property(false, self.root, atom, AtomEnum::CARDINAL, offset, count)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(reply.value32()?.collect())
+    }
+
+    fn work_area(&self, monitor: [i32; 4]) -> Option<[i32; 4]> {
+        let desktop = self
+            .cardinals("_NET_CURRENT_DESKTOP", 0, 1)
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0);
+        // GNOME exposes individual rectangles. EWMH supplies one rectangle
+        // per virtual desktop, potentially spanning several monitors.
+        if let Some(values) = self.cardinals(&format!("_GTK_WORKAREAS_D{desktop}"), 0, 256)
+            && values.len() % 4 == 0
+            && let Some(area) = values
+                .chunks_exact(4)
+                .filter_map(|rect| intersect_area(monitor, rect))
+                .max_by_key(|r| i64::from(r[2]) * i64::from(r[3]))
+        {
+            return Some(area);
+        }
+        let rect = self.cardinals("_NET_WORKAREA", desktop.checked_mul(4)?, 4)?;
+        intersect_area(monitor, &rect)
+    }
+
     pub fn reposition(&self, dock: &crate::dock::Dock, scale: f32) -> Result<()> {
         let c = &*self.conn;
         let pointer = c.query_pointer(self.root)?.reply()?;
@@ -264,17 +321,31 @@ impl Desktop {
                 dx * dx + dy * dy
             })
             .ok_or_else(|| anyhow::anyhow!("无法定位显示器"))?;
-        let [x, y, width, height] = dock.rect(
-            f32::from(monitor.width) / scale,
-            f32::from(monitor.height) / scale,
-        );
+        let bounds = [
+            i32::from(monitor.x),
+            i32::from(monitor.y),
+            i32::from(monitor.width),
+            i32::from(monitor.height),
+        ];
+        let work = self.work_area(bounds);
+        let [left, top, width, height] = work.unwrap_or(bounds);
+        let (w, h) = (width as f32 / scale, height as f32 / scale);
+        let [x, y, panel_w, panel_h] = if work.is_some() {
+            dock.layout(w, h, 0.)
+        } else {
+            dock.rect(w, h)
+        };
+        // Independent rounding can put a right or bottom edge one pixel outside.
+        let size = |v: f32, limit| ((v * scale).round() as i32).clamp(1, limit);
+        let pw = size(panel_w, width);
+        let ph = size(panel_h, height);
         c.configure_window(
             self.panel,
             &ConfigureWindowAux::new()
-                .x(i32::from(monitor.x) + (x * scale).round() as i32)
-                .y(i32::from(monitor.y) + (y * scale).round() as i32)
-                .width((width * scale).round() as u32)
-                .height((height * scale).round() as u32),
+                .x(left + ((x * scale).round() as i32).clamp(0, width - pw))
+                .y(top + ((y * scale).round() as i32).clamp(0, height - ph))
+                .width(pw as u32)
+                .height(ph as u32),
         )?
         .check()?;
         Ok(())
@@ -435,6 +506,23 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::{Content, output::ClipboardWriter};
+
+    #[test]
+    fn work_area_clips_signed_origins_and_rejects_stale_outputs() {
+        let screen = [-1280, 56, 1280, 1024];
+        assert_eq!(
+            intersect_area(screen, &[(-1200i32) as u32, 0, 3120, 1032]),
+            Some([-1200, 56, 1200, 976])
+        );
+        for area in [
+            [0, 0, 1920, 1080],
+            [u32::MAX, 0, 1920, 1080],
+            [0, 0, u32::MAX, 1080],
+            [0, 0, 0, 0],
+        ] {
+            assert_eq!(intersect_area(screen, &area), None);
+        }
+    }
 
     #[test]
     #[ignore = "requires a dedicated Xvfb with ZHIFAN_TEST_DISPLAY set"]
