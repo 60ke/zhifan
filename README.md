@@ -33,7 +33,7 @@ cargo run --locked
 - 自动记录会检查来源应用提供的隐私标记。X11 和 Wayland 识别部分 KDE、KeePassXC 标记，macOS 检查隐藏、临时及自动生成等粘贴板类型，Windows 检查禁止监控及禁止进入历史的格式。来源应用可能不提供标记，剪贴板也可能在读取期间变化。X11 无法取得格式列表时会跳过本次采集。X11 在识别出隐私标记后，会忽略该来源窗口的后续轮询，直到检测到剪贴板所有权重新声明或发生变化。缺少 XFixes 时，可能要等到切换来源窗口才恢复该来源的采集。「手动保存」是主动操作，暂停时仍可用，也不会过滤上述标记。
 - 暂停时点「手动保存」可将当前剪贴板单独保存到本地，之后仍保持暂停。列表聚焦时也可按 Ctrl+Shift+V（macOS 可用 ⌘⇧V）。手动保存会明文写入新记录，请先确认内容。
 - 滚轮按时间平滑滚动，触控板按像素跟随，点击或拖动定位条跳转。搜索正文或标签，用 `#设计` 精确匹配标签。也可以[组合标签和关键词](#搜索正文与标签)。「全部历史」打开独立列表，可筛选文本、图片、有标签和已共享记录。卡片支持收藏、编辑、标签和另存。图片可编辑说明和标签。
-- 在[筛选结果](design/runtime-results.png)点「定位」，或在列表和预览中按 L，可在当前窗口的[完整历史](design/runtime-location.png)查看同一条记录前后的内容。定位不会写入剪贴板。按 Esc 或点「返回结果」可恢复关键词、收藏和类型条件，并重新选中原记录。新搜索会结束定位。原记录已删除或不再匹配时，请先重新选择再按回车。
+- 在[筛选结果](design/runtime-results.png)点「定位」，或在列表和预览中按 L，可在当前窗口的[完整历史](design/runtime-location.png)查看同一条记录前后的内容。定位不会写入剪贴板。按 Esc 或点「返回结果」可恢复关键词、收藏和类型条件，并重新选中原记录。知返会尽量恢复这条记录在窗口中的相对位置，即使期间插入了新记录或窗口大小发生变化。编辑后仍符合筛选条件的记录也会保留位置。新搜索会结束定位。原记录已删除或不再匹配时，请先重新选择再按回车。
 - 历史窗口足够宽时，设置分两栏展示。快捷面板和窄窗口通过「外观」「记录」「数据」「共享」切换。外观缩略图以 16∶9 屏幕示意停靠位置和尺寸，实际效果以当前屏幕为准。
 - 主题可选雾白、浮岛、夜航。模糊效果取决于桌面合成器。上下停靠使用横排，左右使用纵排。在面板或历史窗口中打开设置，都可以调整浮动面板。厚度可选 22%、29%（默认）和 35%，沿边长度可选 60%、80% 和 100%（默认）。缩短后沿屏幕边缘居中，小屏幕会限制最小尺寸以保留操作区。
 - 每次唤醒快捷面板时，X11、Windows 和 macOS 按鼠标所在屏幕重新计算位置和尺寸，Sway 跟随当前焦点所在的屏幕。历史窗口保持原位。X11 上鼠标若落在错位屏幕间的空隙，面板会选择最近的屏幕。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
@@ -390,6 +390,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/result_position.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/favorites.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan

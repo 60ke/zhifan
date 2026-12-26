@@ -71,12 +71,26 @@ enum Prompt {
     Delete(zhifan::deletion::Review),
 }
 
+// Keep position relative to the viewport, independent of result indices
+// and the pixel sizes of the dock and history windows.
+#[derive(Clone, Copy)]
+struct Anchor {
+    id: i64,
+    fraction: f64,
+}
+
+impl Anchor {
+    fn centered(id: i64) -> Self {
+        Self { id, fraction: 0.5 }
+    }
+}
+
 // A dock request is distinct from reopening the existing history via tray or IPC.
 #[derive(Clone, Default)]
 pub(crate) struct HistoryView {
     criteria: Search,
-    anchor: Option<i64>,
-    saved_results: Option<(Search, i64)>,
+    anchor: Option<Anchor>,
+    saved_results: Option<(Search, Anchor)>,
     missing: bool,
     before_restore: Option<Search>,
 }
@@ -219,8 +233,8 @@ pub struct Panel {
     criteria: Search,
     matcher: zhifan::search::Matcher,
     // IDs stay stable when clipboard entries arrive during an async search.
-    saved_results: Option<(Search, i64)>,
-    pending_location: Option<i64>,
+    saved_results: Option<(Search, Anchor)>,
+    pending_location: Option<Anchor>,
     saved_id: Option<i64>,
     recent_restore: Option<zhifan::search::Identities>,
     before_restore: Option<Search>,
@@ -555,7 +569,7 @@ impl Panel {
                 && self.pending_location.is_none()
                 && !self.location_missing
             {
-                self.pending_location = self.ids.get(self.selected).copied();
+                self.pending_location = self.ids.get(self.selected).map(|&id| self.anchor_for(id));
             }
             // A quick Enter on wake must not copy a stale first row.
             self.ids = Vec::new();
@@ -864,7 +878,25 @@ impl Panel {
         }
     }
 
-    fn reset_position(&mut self, anchor: Option<i64>) {
+    fn card_gap(&self) -> f64 {
+        if self.history || self.side { 6. } else { 10. }
+    }
+
+    fn card_center(&self, index: usize) -> f64 {
+        (index as f64 + 0.5) * self.step - self.card_gap() / 2.
+    }
+
+    fn anchor_for(&self, id: i64) -> Anchor {
+        if let Some(index) = self.row_index(id) {
+            let fraction = (self.card_center(index) - self.offset) / self.span;
+            if (0.0..1.0).contains(&fraction) {
+                return Anchor { id, fraction };
+            }
+        }
+        Anchor::centered(id)
+    }
+
+    fn reset_position(&mut self, anchor: Option<Anchor>) {
         // Until the new query finishes, the previous rows are unsafe to copy.
         self.searching = None;
         self.pending_location = anchor;
@@ -890,7 +922,7 @@ impl Panel {
     fn follow_save(&mut self, id: i64) {
         if self.criteria != Search::default() {
             // Only the fresh filtered query can tell if the write still matches.
-            self.reset_position(Some(id));
+            self.reset_position(Some(self.anchor_for(id)));
             self.saved_id = Some(id);
             return;
         }
@@ -953,13 +985,14 @@ impl Panel {
             self.restore_view(view, w, cx);
             return;
         }
-        let (criteria, id) = match action {
+        let (criteria, anchor) = match action {
             Locate(id)
                 if self.criteria != Search::default()
-                    && (self.ids.contains(&id) || self.saved_outside_filter() == Some(id)) =>
+                    && (self.row_index(id).is_some()
+                        || self.saved_outside_filter() == Some(id)) =>
             {
-                self.saved_results = Some((self.criteria.clone(), id));
-                (Search::default(), id)
+                self.saved_results = Some((self.criteria.clone(), self.anchor_for(id)));
+                (Search::default(), Anchor::centered(id))
             }
             ReturnResults => {
                 let Some(saved) = self.saved_results.take() else {
@@ -971,7 +1004,7 @@ impl Panel {
         };
         let view = HistoryView {
             criteria,
-            anchor: Some(id),
+            anchor: Some(anchor),
             saved_results: self.saved_results.take(),
             before_restore: self.before_restore.take(),
             missing: false,
@@ -1067,7 +1100,7 @@ impl Panel {
                 match result {
                     Ok((ids, matcher)) => {
                         p.matcher = matcher;
-                        if let Some(id) = p.pending_location.take() {
+                        if let Some(Anchor { id, fraction }) = p.pending_location.take() {
                             if let Some(index) = ids.iter().position(|&v| v == id) {
                                 p.saved_id = None;
                                 if p.recent_restore
@@ -1077,7 +1110,7 @@ impl Panel {
                                     p.recent_restore = None;
                                 }
                                 p.selected = index;
-                                let center = (index as f64 + 0.5) * p.step - p.span / 2.;
+                                let center = p.card_center(index) - p.span * fraction;
                                 p.target =
                                     center.clamp(0., (ids.len() as f64 * p.step - p.span).max(0.));
                                 p.offset = p.target;
@@ -1428,8 +1461,9 @@ impl Panel {
                         anchor: if self.location_missing {
                             None
                         } else {
-                            self.pending_location
-                                .or_else(|| self.ids.get(self.selected).copied())
+                            self.pending_location.or_else(|| {
+                                self.ids.get(self.selected).copied().map(Anchor::centered)
+                            })
                         },
                         saved_results: self.saved_results.clone(),
                         before_restore: self.before_restore.clone(),
@@ -3433,8 +3467,13 @@ fn ease(current: f64, target: f64, elapsed: Duration) -> f64 {
 
 impl Panel {
     fn shortcut_range(&self) -> std::ops::Range<usize> {
-        let gap = if self.history || self.side { 6. } else { 10. };
-        visible_centers(self.offset, self.span, self.step, gap, self.ids.len())
+        visible_centers(
+            self.offset,
+            self.span,
+            self.step,
+            self.card_gap(),
+            self.ids.len(),
+        )
     }
 }
 

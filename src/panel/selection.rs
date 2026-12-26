@@ -133,7 +133,7 @@ impl Panel {
                     Ok(n) => {
                         p.recent_restore = Some(identities);
                         if let Some(id) = restored_id {
-                            p.reset_position(Some(id));
+                            p.reset_position(Some(super::Anchor::centered(id)));
                         }
                         p.message = format!("已恢复 {n} 条 · 未共享");
                     }
