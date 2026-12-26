@@ -1707,6 +1707,11 @@ impl Panel {
                     }
                     _ => {
                         let (body, image, origin) = db.card_content(id, self.card_origin(id))?;
+                        // A queued Enter can hide the dock before its first frame.
+                        // Keep the identity returned with the copy for the next wake.
+                        self.visible_origins
+                            .entry(id)
+                            .or_insert_with(|| origin.clone());
                         if image {
                             self.copy_list_image(id, origin, matches!(a, Copy(_)), w, cx);
                             return Ok(());

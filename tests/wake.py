@@ -116,6 +116,22 @@ async def exercise(bus, watcher, app, path):
     keys("Escape")
     await wait_for(hidden)
     print("Deleted head cancelled queued Enter on wake")
+    # Execute before the first dock frame, then replace that exact row
+    # between wakes. The restored position must not transfer to the new text.
+    await wake("Home", "Right", "Return")
+    expect("copy test")
+    await wait_for(hidden)
+    reset_clipboard()
+    with sqlite3.connect(path) as db:
+        clip = db.execute("SELECT id FROM clips WHERE body='copy test'").fetchone()[0]
+        db.execute("DELETE FROM clips WHERE id=?", (clip,))
+        db.execute("INSERT INTO clips(id,body) VALUES(?,'replacement')", (clip,))
+    await wake("Return")
+    expect("sentinel")
+    assert not hidden()
+    keys("Escape")
+    await wait_for(hidden)
+    print("Replacement between wakes cancelled queued Enter")
     # Suspended version polling must not suppress deadline cleanup.
     with sqlite3.connect(path) as db:
         db.execute("UPDATE clips SET share_until=unixepoch()+1 WHERE id=1")
