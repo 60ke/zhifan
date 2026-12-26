@@ -335,7 +335,16 @@ Windows 和 macOS 默认只复制。从其他应用用快捷键唤醒、松开�
 
 Windows、macOS 和 Sway 的直接粘贴从开始收起面板计时，超过 750 毫秒会取消。等待期间在历史窗口打开设置或更改唤醒键、粘贴选项，会取消待执行的粘贴。重新唤醒面板也会取消上一次粘贴，即使随后再次收起也不会继续发送。超时后请核对当前剪贴板和目标窗口再手动粘贴。
 
-已在 Linux 交叉编译 Windows GNU 调试版并检查图标资源。GPUI 的 Windows 调试版依赖构建目录里的着色器，分发时请在 Windows 上打 release 包。macOS 已对原生模块执行 Apple Silicon 目标的编译检查。两端都尚未在原生桌面实测，打包脚本也需在对应系统上验证。
+[原生构建记录](https://github.com/60ke/zhifan/actions/runs/52007730312)对应提交 `d35894e`。两个平台均用 Rust 1.100.1 编译 release 版，打包后解压并运行版本检查和 `--self-test`。GPUI 的 Windows 调试版依赖构建目录里的着色器，分发时请使用原生 release 构建。
+
+| 运行环境 | 原生适配模块 | 安装包检查 |
+| --- | --- | --- |
+| [Windows Server 2025 x64 · MSVC](https://github.com/60ke/zhifan/actions/runs/52007730312/job/160802564584) | 4 项通过，跳过 1 项交互桌面测试 | ZIP 解包、版本和自检通过 |
+| [macOS 15 · Apple Silicon · Xcode 16.4](https://github.com/60ke/zhifan/actions/runs/52007730312/job/160802564349) | 4 项通过 | ZIP 解包、应用临时签名、版本和自检通过 |
+
+[Native package checks](https://github.com/60ke/zhifan/actions/workflows/native.yml) 支持从 Actions 手动运行。推送到 main 的改动涉及原生适配模块、Windows 或 macOS 打包脚本、根目录的 Cargo 清单、锁文件、构建脚本或该工作流时，也会自动运行。只修改 `src/` 时可手动触发。工作流使用只读仓库权限，安装包仅在临时构建机内验证，不上传产物或创建 Release。
+
+这两项检查没有在交互桌面上验证全局快捷键、多屏定位、焦点恢复或直接粘贴。macOS 包没有开发者签名和公证。Rust 提示依赖 `proc-macro-error2 2.0.1` 和 macOS 端的 `block 0.1.6` 存在未来兼容性警告，升级工具链时需复查。
 
 Windows 通过系统窗口句柄识别焦点控件，macOS 使用辅助功能接口。切换到同一窗口内另一个可区分的控件时，知返会取消直接粘贴。如果应用为多个输入框复用同一个系统控件（例如部分网页或自绘界面），知返可能无法区分它们。涉及敏感内容时建议保持默认的只复制模式。
 
