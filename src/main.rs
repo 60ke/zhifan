@@ -440,7 +440,7 @@ const HELP: &str = "知返 · Zhifan
   -h, --help                     查看帮助
   -V, --version                  查看版本
   --self-test                    使用临时数据离线自检
-  --build-info                   查看版本及 Debian 构建信息
+  --build-info                   查看版本及构建信息
 
 导出文件含明文剪贴板内容，请妥善保管。";
 
@@ -448,7 +448,12 @@ fn build_info() -> String {
     let version = env!("CARGO_PKG_VERSION");
     match option_env!("ZHIFAN_DEB_VERSION") {
         Some(deb) => format!("zhifan {version} (deb {deb})"),
-        None => format!("zhifan {version}"),
+        None => match option_env!("ZHIFAN_NATIVE_REVISION") {
+            Some(sha) if sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                format!("zhifan {version} (git {})", &sha[..12])
+            }
+            _ => format!("zhifan {version}"),
+        },
     }
 }
 

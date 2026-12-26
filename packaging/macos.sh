@@ -44,5 +44,9 @@ codesign --verify --strict "$check/知返.app"
 actual=$("$check/知返.app/Contents/MacOS/zhifan" --version)
 [[ "$actual" == "zhifan $version" ]] || { echo "Package version mismatch" >&2; exit 1; }
 "$check/知返.app/Contents/MacOS/zhifan" --self-test
+if [[ -n ${ZHIFAN_NATIVE_REVISION:-} ]]; then
+  build=$("$check/知返.app/Contents/MacOS/zhifan" --build-info)
+  [[ "$build" == "zhifan $version (git ${ZHIFAN_NATIVE_REVISION:0:12})" ]] || { echo "Wrong commit" >&2; exit 1; }
+fi
 (cd "$stage" && shasum -a 256 "$name" | tee "$name.sha256")
 echo "$stage"

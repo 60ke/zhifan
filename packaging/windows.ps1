@@ -27,6 +27,13 @@ try {
         }
         & (Join-Path $check.FullName "zhifan.exe") --self-test
         if ($LASTEXITCODE -ne 0) { throw "Package self-test failed" }
+        if ($env:ZHIFAN_NATIVE_REVISION) {
+            $build = & (Join-Path $check.FullName "zhifan.exe") --build-info
+            $revision = $env:ZHIFAN_NATIVE_REVISION.Substring(0, 12)
+            if ($LASTEXITCODE -ne 0 -or $build -cne "zhifan $version (git $revision)") {
+                throw "Wrong commit"
+            }
+        }
     } finally {
         Remove-Item -LiteralPath $check.FullName -Recurse -Force
     }

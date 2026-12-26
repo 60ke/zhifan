@@ -4,7 +4,7 @@
 
 Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原有 Pasto 客户端与数据保持独立。支持本地构建 Debian 开发包和手动导入 Pasto JSON。
 
-[全部设计稿](design/README.md) · [Pasto 旧版](https://github.com/60ke/zhifan/tree/legacy/pasto)
+[Windows 和 macOS 测试包](https://github.com/60ke/zhifan/actions/workflows/native.yml) · [全部设计稿](design/README.md) · [Pasto 旧版](https://github.com/60ke/zhifan/tree/legacy/pasto)
 
 ### 当前运行截图
 
@@ -342,7 +342,9 @@ Windows、macOS 和 Sway 的直接粘贴从开始收起面板计时，超过 750
 | [Windows Server 2025 x64 · MSVC](https://github.com/60ke/zhifan/actions/runs/52007730312/job/160802564584) | 4 项通过，跳过 1 项交互桌面测试 | ZIP 解包、版本和自检通过 |
 | [macOS 15 · Apple Silicon · Xcode 16.4](https://github.com/60ke/zhifan/actions/runs/52007730312/job/160802564349) | 4 项通过 | ZIP 解包、应用临时签名、版本和自检通过 |
 
-[Native package checks](https://github.com/60ke/zhifan/actions/workflows/native.yml) 支持从 Actions 手动运行。推送到 main 的改动涉及原生适配模块、Windows 或 macOS 打包脚本、根目录的 Cargo 清单、锁文件、构建脚本或该工作流时，也会自动运行。只修改 `src/` 时可手动触发。工作流使用只读仓库权限，安装包仅在临时构建机内验证，不上传产物或创建 Release。
+[Native package checks](https://github.com/60ke/zhifan/actions/workflows/native.yml) 支持从 Actions 手动运行。推送到 main 的改动涉及原生适配模块、Windows 或 macOS 打包脚本、根目录的 Cargo 清单、锁文件、构建脚本或该工作流时，也会自动运行。只修改 `src/` 时可手动触发。工作流使用只读仓库权限，不创建 Release。
+
+登录 GitHub，打开通过检查的运行记录，在 Artifacts 区域下载对应系统的测试包。每个平台的产物保留 7 天。先解压外层归档，再用其中的 `.sha256` 文件核对内层 ZIP，校验方法见[离线自检](#离线自检)。Windows x64 包未签名。macOS ARM64 包请保留完整的「知返.app」目录。启动后在「设置 → 关于知返」中查看提交号，与运行记录的提交前 12 位核对。
 
 这两项检查没有在交互桌面上验证全局快捷键、多屏定位、焦点恢复或直接粘贴。macOS 包没有开发者签名和公证。Rust 提示依赖 `proc-macro-error2 2.0.1` 和 macOS 端的 `block 0.1.6` 存在未来兼容性警告，升级工具链时需复查。
 

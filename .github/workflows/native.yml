@@ -15,6 +15,7 @@ on:
 
 env:
   RUSTUP_TOOLCHAIN: stable
+  ZHIFAN_NATIVE_REVISION: ${{ github.sha }}
 
 permissions:
   contents: read
@@ -68,3 +69,30 @@ jobs:
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
         run: ./packaging/macos.sh
+      - name: Stage only the verified ZIP and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            package=target/zhifan-windows-x64.zip
+          else
+            matches=(target/zhifan.*/zhifan-macos-arm64.zip)
+            [[ ${#matches[@]} == 1 ]]
+            package=${matches[0]}
+          fi
+          mkdir verified
+          cp "$package" "$package.sha256" verified/
+          cd verified
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sha256sum -c -- *.sha256
+          else
+            shasum -a 256 -c *.sha256
+          fi
+      - name: Retain test package for seven days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zhifan-${{ matrix.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: verified/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
