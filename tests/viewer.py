@@ -9,15 +9,18 @@ import zlib
 from batch import X, d, key, run, xtest
 
 
-def screenshot():
+def screenshot(wide=False):
     def chunk(name, data):
         return (struct.pack(">I", len(data)) + name + data
                 + struct.pack(">I", zlib.crc32(name + data)))
 
-    header = struct.pack(">IIBBBBB", 512, 10000, 8, 2, 0, 0, 0)
-    rows = b"".join((b"\0" + pixel * 512) * count for pixel, count in [
-        (b"\xf1\0\0", 1000), (b"\0\xf2\0", 8000), (b"\0\0\xf3", 1000)
-    ])
+    width, height = (10000, 512) if wide else (512, 10000)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    bands = [(b"\xf1\0\0", 1000), (b"\0\xf2\0", 8000), (b"\0\0\xf3", 1000)]
+    if wide:
+        rows = (b"\0" + b"".join(pixel * count for pixel, count in bands)) * height
+    else:
+        rows = b"".join((b"\0" + pixel * width) * count for pixel, count in bands)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
@@ -30,9 +33,12 @@ def check(path):
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     d.sync()
     png = screenshot()
+    wide = screenshot(True)
     with sqlite3.connect(path) as db:
         row = db.execute("INSERT INTO clips(body,created) VALUES('scroll',4000000000)")
         db.execute("INSERT INTO images(id,png) VALUES(?,?)", (row.lastrowid, png))
+        row = db.execute("INSERT INTO clips(body,created) VALUES('wide',3999999999)")
+        db.execute("INSERT INTO images(id,png) VALUES(?,?)", (row.lastrowid, wide))
     time.sleep(1.6)
     key("Home")
     key("space")
@@ -79,6 +85,27 @@ def check(path):
     key("plus")
     expect(1, 470000, 490000)
     key("0")
+    expect(1, 20000, 30000)
+    key("Alt_L", "Right")
+    key("h")
+    expect(0, 850000)
+    key("End")
+    expect(2, 850000)
+    key("Prior")
+    expect(1, 320000)
+    key("Home")
+    expect(0, 850000)
+    for _ in range(8):
+        xtest.fake_input(d, X.ButtonPress, 5)
+        xtest.fake_input(d, X.ButtonRelease, 5)
+    d.sync()
+    expect(1, 320000)
+    key("Control_L", "c")
+    assert subprocess.check_output(
+        ["xclip", "-selection", "clipboard", "-t", "image/png", "-out"], timeout=4
+    ) == wide
+    print("10,000px wide PNG fit height, edges, page, wheel and lossless copy OK")
+    key("Alt_L", "Left")
     expect(1, 20000, 30000)
     key("Return")
     time.sleep(0.4)

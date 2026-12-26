@@ -9,15 +9,24 @@ pub(super) enum Zoom {
     #[default]
     Fit,
     Width,
+    Height,
     Actual,
     In,
     Out,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum FitMode {
+    #[default]
+    Window,
+    Width,
+    Height,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Camera {
     zoom: Option<f32>, // device pixels per image pixel
-    width: bool,
+    fit: FitMode,
     center: Option<[f32; 2]>,
 }
 
@@ -48,13 +57,23 @@ impl Viewport {
         let fit = (w / iw).min(h / ih).min(1. / self.dpi);
         let scale = match camera.zoom {
             Some(z) => z / self.dpi,
-            None if camera.width => (w / iw).min(8. / self.dpi),
+            None if camera.fit == FitMode::Height => (h / ih).min(8. / self.dpi),
+            None if camera.fit == FitMode::Width => (w / iw).min(8. / self.dpi),
             None => fit,
         }
         .max(fit);
-        let center = camera
-            .center
-            .unwrap_or([iw / 2., if camera.width { 0. } else { ih / 2. }]);
+        let center = camera.center.unwrap_or([
+            if camera.fit == FitMode::Height {
+                0.
+            } else {
+                iw / 2.
+            },
+            if camera.fit == FitMode::Width {
+                0.
+            } else {
+                ih / 2.
+            },
+        ]);
         let start = |span: f32, length: f32, at: f32| {
             let slack = span - length * scale;
             if slack >= 0. {
@@ -70,9 +89,13 @@ impl Viewport {
     }
 
     fn change(self, camera: &mut Camera, zoom: Zoom, cursor: Option<[f32; 2]>) {
-        if matches!(zoom, Zoom::Fit | Zoom::Width) {
+        if matches!(zoom, Zoom::Fit | Zoom::Width | Zoom::Height) {
             *camera = Camera {
-                width: zoom == Zoom::Width,
+                fit: match zoom {
+                    Zoom::Width => FitMode::Width,
+                    Zoom::Height => FitMode::Height,
+                    _ => FitMode::Window,
+                },
                 ..Default::default()
             };
             return;
@@ -129,6 +152,7 @@ impl Viewport {
 #[derive(Default)]
 pub(super) struct Viewer {
     camera: Camera,
+    gesture: super::ScrollGesture,
     drag: Option<Point<Pixels>>,
     viewport: Rc<Cell<Option<Viewport>>>,
 }
@@ -137,19 +161,25 @@ impl Viewer {
     pub fn mode(&self) -> String {
         match self.camera.zoom {
             Some(value) => format!("{:.1}%", value * 100.),
-            None if self.camera.width => "适应宽度".into(),
+            None if self.camera.fit == FitMode::Height => "适应高度".into(),
+            None if self.camera.fit == FitMode::Width => "适应宽度".into(),
             None => "适应窗口".into(),
         }
     }
 
     pub fn change(&mut self, zoom: Zoom) {
+        self.gesture = Default::default();
         if let Some(view) = self.viewport.get() {
             view.change(&mut self.camera, zoom, None);
         } else {
             // Accept preset keys even while a large PNG is decoding.
             self.camera = match zoom {
+                Zoom::Height => Camera {
+                    fit: FitMode::Height,
+                    ..Default::default()
+                },
                 Zoom::Width => Camera {
-                    width: true,
+                    fit: FitMode::Width,
                     ..Default::default()
                 },
                 Zoom::Fit => Camera::default(),
@@ -167,22 +197,30 @@ impl Viewer {
             "0" => Zoom::Fit,
             "1" => Zoom::Actual,
             "w" => Zoom::Width,
+            "h" => Zoom::Height,
             "+" | "=" => Zoom::In,
             "-" => Zoom::Out,
             _ => {
                 let Some(view) = self.viewport.get() else {
                     return false;
                 };
-                let [_, h] = view.size();
+                let axis = usize::from(self.camera.fit != FitMode::Height);
+                let along = |distance| {
+                    if axis == 0 {
+                        [distance, 0.]
+                    } else {
+                        [0., distance]
+                    }
+                };
                 let delta = match key {
                     "left" => [48., 0.],
                     "right" => [-48., 0.],
                     "up" => [0., 48.],
                     "down" => [0., -48.],
-                    "pageup" => [0., h * 0.9],
-                    "pagedown" => [0., -h * 0.9],
-                    "home" => [0., view.image[1] * view.layout(self.camera).scale],
-                    "end" => [0., -view.image[1] * view.layout(self.camera).scale],
+                    "pageup" => along(view.size()[axis] * 0.9),
+                    "pagedown" => along(-view.size()[axis] * 0.9),
+                    "home" => along(view.image[axis] * view.layout(self.camera).scale),
+                    "end" => along(-view.image[axis] * view.layout(self.camera).scale),
                     _ => return false,
                 };
                 view.pan(&mut self.camera, delta);
@@ -217,14 +255,25 @@ impl Viewer {
                         Some(view.local(e.position)),
                     );
                 } else {
-                    view.pan(
-                        &mut v.camera,
-                        if e.modifiers.shift && dx == 0. {
-                            [dy, 0.]
+                    let movement = if v.camera.fit != FitMode::Window {
+                        let distance = v.gesture.delta(
+                            dx.into(),
+                            dy.into(),
+                            e.delta.precise(),
+                            e.touch_phase,
+                            std::time::Instant::now(),
+                        ) as f32;
+                        if v.camera.fit == FitMode::Height {
+                            [distance, 0.]
                         } else {
-                            [dx, dy]
-                        },
-                    );
+                            [0., distance]
+                        }
+                    } else if e.modifiers.shift && dx == 0. {
+                        [dy, 0.]
+                    } else {
+                        [dx, dy]
+                    };
+                    view.pan(&mut v.camera, movement);
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -369,6 +418,28 @@ mod tests {
         assert_eq!(view.layout(camera).origin, [0., -2100.]);
         view.pan(&mut camera, [0., 12.]);
         assert_eq!(view.layout(camera).origin, [0., -2088.]);
+    }
+
+    #[test]
+    fn wide_image_can_start_before_decode_and_page_to_both_edges() {
+        let mut viewer = super::Viewer::default();
+        assert!(viewer.key("h"));
+        let view = Viewport {
+            image: [4800., 600.],
+            ..viewport()
+        };
+        viewer.viewport.set(Some(view));
+        assert_eq!(view.layout(viewer.camera).origin, [0., 0.]);
+        assert!(viewer.key("pagedown"));
+        assert_eq!(view.layout(viewer.camera).origin, [-360., 0.]);
+        assert!(viewer.key("end"));
+        assert_eq!(view.layout(viewer.camera).origin, [-2000., 0.]);
+        assert!(viewer.key("pageup"));
+        assert_eq!(view.layout(viewer.camera).origin, [-1640., 0.]);
+        assert!(viewer.key("home"));
+        assert_eq!(view.layout(viewer.camera).origin, [0., 0.]);
+        assert!(viewer.key("0"));
+        assert_eq!(viewer.mode(), "适应窗口");
     }
 
     #[test]

@@ -2883,6 +2883,7 @@ impl Render for Panel {
                 bar = bar
                     .child(btn("适应", Zoom(Fit)))
                     .child(btn("宽度", Zoom(Width)))
+                    .child(btn("高度", Zoom(Height)))
                     .child(btn("1:1", Zoom(Actual)))
                     .child(btn("−", Zoom(Out)))
                     .child(btn("+", Zoom(In)))
