@@ -4,7 +4,7 @@
 
 Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原有 Pasto 客户端与数据保持独立。没有安装包或自动迁移。
 
-[全部设计稿](design/README.md) · [Pasto 旧版](https://github.com/60ke/pasto/tree/legacy/pasto)
+[全部设计稿](design/README.md) · [Pasto 旧版](https://github.com/60ke/zhifan/tree/legacy/pasto)
 
 ### 当前运行截图
 

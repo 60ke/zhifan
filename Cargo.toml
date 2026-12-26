@@ -2,6 +2,7 @@
 name = "zhifan"
 version = "0.1.0"
 edition = "2024"
+repository = "https://github.com/60ke/zhifan"
 
 [dependencies]
 gpui = "0.2.2"
