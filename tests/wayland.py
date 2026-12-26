@@ -14,7 +14,7 @@ from dbus_next.aio import MessageBus
 from tray import WATCHER, Watcher
 
 
-async def exercise(bus, watcher, path):
+async def clipboard_helpers(bus, watcher, path):
     name = await asyncio.wait_for(watcher.service, 10)
     node = await bus.introspect(name, "/MenuBar")
     menu = bus.get_proxy_object(name, "/MenuBar", node).get_interface(
@@ -33,7 +33,8 @@ async def exercise(bus, watcher, path):
         await asyncio.sleep(0.45)
 
     async def copy(data, *args):
-        subprocess.run(
+        await asyncio.to_thread(
+            subprocess.run,
             ["wl-copy", *args],
             input=data,
             stdout=subprocess.DEVNULL,
@@ -46,6 +47,12 @@ async def exercise(bus, watcher, path):
     def clips():
         with sqlite3.connect(path) as db:
             return db.execute("SELECT body FROM clips ORDER BY id").fetchall()
+
+    return choose, copy, clips
+
+
+async def exercise(bus, watcher, path):
+    choose, copy, clips = await clipboard_helpers(bus, watcher, path)
 
     def panel():
         tree = json.loads(subprocess.check_output(["swaymsg", "-r", "-t", "get_tree"]))
@@ -61,7 +68,9 @@ async def exercise(bus, watcher, path):
     await asyncio.sleep(0.75)
     rect = panel()["rect"]
     outputs = json.loads(
-        subprocess.check_output(["swaymsg", "-r", "-t", "get_outputs"])
+        await asyncio.to_thread(
+            subprocess.check_output, ["swaymsg", "-r", "-t", "get_outputs"]
+        )
     )
     output = next(item["rect"] for item in outputs if item["focused"])
     assert rect["height"] == round(max(215, output["height"] * 0.29)), rect
@@ -69,7 +78,12 @@ async def exercise(bus, watcher, path):
     assert rect["y"] + rect["height"] == output["y"] + output["height"], rect
     await copy(b"existing")
     await choose("开启记录")
-    subprocess.run(["swaymsg", "workspace", "9"], check=True, stdout=subprocess.DEVNULL)
+    await asyncio.to_thread(
+        subprocess.run,
+        ["swaymsg", "workspace", "9"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     await copy(b"primary", "--primary")
     assert not clips(), clips()
     await copy("知返 Wayland".encode())
@@ -84,11 +98,18 @@ async def exercise(bus, watcher, path):
     assert len(clips()) == 2, clips()
     await copy(b"resumed")
     assert clips()[-1] == ("resumed",)
-    subprocess.run(["swaymsg", "workspace", "1"], check=True, stdout=subprocess.DEVNULL)
+    await asyncio.to_thread(
+        subprocess.run,
+        ["swaymsg", "workspace", "1"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     await asyncio.sleep(0.45)
 
     async def key(name):
-        subprocess.run(["wtype", "-k", name], check=True, timeout=3)
+        await asyncio.to_thread(
+            subprocess.run, ["wtype", "-k", name], check=True, timeout=3
+        )
         await asyncio.sleep(0.4)
 
     def read(mime):
@@ -117,7 +138,12 @@ async def main():
         "ZHIFAN_TEST_WAYLAND"
     ) != os.getenv("WAYLAND_DISPLAY"):
         sys.exit("Set ZHIFAN_TEST_WAYLAND to the private headless Sway session")
-    subprocess.run(["swaymsg", "workspace", "1"], check=True, stdout=subprocess.DEVNULL)
+    await asyncio.to_thread(
+        subprocess.run,
+        ["swaymsg", "workspace", "1"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     bus = await MessageBus().connect()
     watcher = Watcher()
     bus.export("/StatusNotifierWatcher", watcher)

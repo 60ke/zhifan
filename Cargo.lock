@@ -8022,6 +8022,7 @@ dependencies = [
  "gpui-component",
  "ksni",
  "png 0.18.1",
+ "raw-window-handle",
  "resvg",
  "rmcp",
  "rusqlite",

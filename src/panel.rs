@@ -12,6 +12,7 @@ enum Command {
     Starred,
     ShowHistory,
     Settings,
+    SaveClipboard,
     Record,
     Close,
     Quit,
@@ -55,6 +56,7 @@ pub struct Panel {
     rows: Vec<Clip>,
     selected: usize,
     offset: f32,
+    last_frame: Option<std::time::Instant>,
     target: f32,
     step: f32,
     extent: f32,
@@ -155,6 +157,7 @@ impl Panel {
             rows: vec![],
             selected: 0,
             offset: 0.,
+            last_frame: None,
             target: 0.,
             step: 1.,
             extent: 0.,
@@ -530,6 +533,19 @@ impl Panel {
                 Theme::change(model.read(cx).mode(), None, cx);
                 cx.refresh_windows()
             }
+            SaveClipboard => {
+                let content = read(cx).ok_or_else(|| anyhow::anyhow!("请先复制文本或 PNG"))?;
+                content.save(db)?;
+                self.message = "已存到本地".into();
+                self.selected = 0;
+                self.target = 0.;
+                self.offset = 0.;
+                model.update(cx, |m, _| {
+                    if m.recording {
+                        m.last = Some(content);
+                    }
+                });
+            }
             Record => model.update(cx, |m, cx| m.toggle(cx)),
             ShowHistory => {
                 open(
@@ -798,6 +814,18 @@ impl Render for Panel {
                     p.trigger(action, w, cx);
                     return;
                 }
+                let mods = &e.keystroke.modifiers;
+                if key == "v"
+                    && mods.shift
+                    && (mods.control || mods.platform)
+                    && !mods.alt
+                    && !e.is_held
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.trigger(SaveClipboard, w, cx);
+                    return;
+                }
                 if key == "/"
                     || (key == "f"
                         && (e.keystroke.modifiers.control || e.keystroke.modifiers.platform))
@@ -1053,9 +1081,16 @@ impl Render for Panel {
         self.extent = (self.rows.len() as f32 * self.step - span).max(0.);
         self.target = self.target.clamp(0., self.extent);
         if (self.target - self.offset).abs() > 0.6 {
-            self.offset += (self.target - self.offset) * 0.32;
+            let now = std::time::Instant::now();
+            let elapsed = self
+                .last_frame
+                .replace(now)
+                .map(|previous| now.duration_since(previous))
+                .unwrap_or(Duration::from_secs_f32(1. / 60.));
+            self.offset = ease(self.offset, self.target, elapsed);
             w.request_animation_frame()
         } else {
+            self.last_frame = None;
             self.offset = self.target
         }
         self.offset = self.offset.min(self.extent);
@@ -1122,6 +1157,9 @@ impl Render for Panel {
                 .when(!self.history, |s| s.child(btn("全部历史", ShowHistory)))
         };
         let actions = line()
+            .when(!m.recording && !compact, |s| {
+                s.child(btn("手动保存", SaveClipboard))
+            })
             .child(btn(
                 if m.recording {
                     "暂停"
@@ -1144,7 +1182,12 @@ impl Render for Panel {
             .child(actions);
         let mut root = root.child(top);
         if compact {
-            root = root.child(line().child(tabs()).child(msg.clone()))
+            root = root.child(
+                line()
+                    .child(tabs())
+                    .when(!m.recording, |s| s.child(btn("手动保存", SaveClipboard)))
+                    .child(div().flex_1().min_w_0().truncate().child(msg.clone())),
+            )
         }
         if self.history {
             root = root.child(
@@ -1160,13 +1203,24 @@ impl Render for Panel {
             );
         }
         if total == 0 {
-            return root.child(div().m_auto().text_color(rgb(muted)).child(
-                if self.starred || !self.search.read(cx).value().is_empty() {
-                    "没有匹配的记录"
-                } else {
-                    "开启记录后，复制文本或 PNG 即可在这里查看 · 内容以明文保存在本机"
-                },
-            ));
+            return root.child(
+                div()
+                    .m_auto()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_color(rgb(muted))
+                    .child(
+                        if self.starred || !self.search.read(cx).value().is_empty() {
+                            "没有匹配的记录"
+                        } else {
+                            "文本与 PNG 将明文保存在本机"
+                        },
+                    )
+                    .when(m.recording, |s| {
+                        s.child(btn("保存当前剪贴板", SaveClipboard))
+                    }),
+            );
         }
         let shift = px(start as f32 * self.step - self.offset);
         let list = div()
@@ -1178,10 +1232,7 @@ impl Render for Panel {
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(42.));
                 let delta = f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y });
-                if (p.target - p.offset) * delta > 0. {
-                    p.target = p.offset
-                }
-                p.target = (p.target - delta).clamp(0., p.extent);
+                p.target = scroll_target(p.offset, p.target, delta, p.extent, e.delta.precise());
                 let first = (p.target / p.step).floor() as usize;
                 let last = ((p.target + span) / p.step).ceil() as usize;
                 p.selected = p
@@ -1366,5 +1417,45 @@ impl Render for Panel {
                     }),
             ),
         )
+    }
+}
+
+// Decay by elapsed time so fast refresh rates do not shorten the wheel animation.
+fn ease(current: f32, target: f32, elapsed: Duration) -> f32 {
+    let dt = elapsed.as_secs_f32().min(0.05);
+    current + (target - current) * (1. - (-dt / 0.043).exp())
+}
+
+fn scroll_target(offset: f32, target: f32, delta: f32, extent: f32, precise: bool) -> f32 {
+    // A touchpad gesture takes over from the visible position, not a pending wheel jump.
+    let base = if precise || (target - offset) * delta > 0. {
+        offset
+    } else {
+        target
+    };
+    (base - delta).clamp(0., extent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, ease, scroll_target};
+    #[test]
+    fn animation_duration_is_independent_of_refresh_rate() {
+        for fps in [30, 60, 90, 120, 144, 240] {
+            let elapsed = Duration::from_secs_f32(1. / fps as f32);
+            let mut offset = 0.;
+            for _ in 0..fps / 6 {
+                offset = ease(offset, 300., elapsed);
+            }
+            assert!((offset - 293.78).abs() < 0.1, "{fps} Hz: {offset}");
+        }
+    }
+    #[test]
+    fn gestures_reverse_and_take_over_without_jumping() {
+        assert_eq!(scroll_target(20., 100., -10., 300., false), 110.);
+        assert_eq!(scroll_target(20., 100., 10., 300., false), 10.);
+        assert_eq!(scroll_target(20., 100., -10., 300., true), 30.);
+        assert_eq!(scroll_target(20., 100., 1000., 300., true), 0.);
+        assert_eq!(scroll_target(20., 100., -1000., 300., false), 300.);
     }
 }

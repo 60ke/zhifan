@@ -15,6 +15,7 @@ impl ImageWriter {
                 process::{Command, Stdio},
             };
             let mut child = Command::new("wl-copy")
+                .env_remove("XDG_ACTIVATION_TOKEN")
                 .args(["--type", "image/png"])
                 .stdin(Stdio::piped())
                 .spawn()?;

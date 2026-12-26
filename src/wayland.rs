@@ -74,7 +74,7 @@ pub fn start(cx: &mut Context<Model>) -> Result<Watch> {
         }
         let _ = weak.update(cx, |m, cx| {
             m.recording = false;
-            m.status = "Wayland 后台读取不可用，已暂停".into();
+            m.status = "后台读取不可用 · 可手动保存".into();
             cx.notify();
         });
     });
@@ -297,6 +297,63 @@ protocol!(
     wlr_offer,
     ZwlrDataControlOfferV1
 );
+
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+delegate_noop!(State: ignore XdgActivationV1);
+
+pub fn activate(
+    model: &gpui::Entity<Model>,
+    request: super::instance::Request,
+    cx: &mut gpui::App,
+) {
+    let Some(token) = request.token else {
+        return;
+    };
+    let index = usize::from(request.mode == super::Launch::History);
+    if let Some((handle, _)) = model.read(cx).windows[index].clone() {
+        let _ = handle.update(cx, |_, w, _| {
+            if let Err(err) = send_activation(w, token) {
+                eprintln!("Wayland 窗口激活不可用 · {err}");
+            }
+        });
+    }
+}
+
+fn send_activation(w: &gpui::Window, token: String) -> Result<()> {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use wayland_client::{
+        backend::{Backend, ObjectId},
+        protocol::wl_surface::WlSurface,
+    };
+    let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) = (
+        w.display_handle()
+            .map_err(|_| anyhow::anyhow!("显示器不可用"))?
+            .as_raw(),
+        HasWindowHandle::window_handle(w)
+            .map_err(|_| anyhow::anyhow!("窗口不可用"))?
+            .as_raw(),
+    ) else {
+        return Ok(());
+    };
+    // Both pointers are borrowed from this GPUI window on its foreground thread.
+    // The guest backend and every proxy are dropped before the window borrow ends.
+    let (backend, id) = unsafe {
+        (
+            Backend::from_foreign_display(display.display.as_ptr().cast()),
+            ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast())?,
+        )
+    };
+    let connection = Connection::from_backend(backend);
+    let surface = WlSurface::from_id(&connection, id)?;
+    let (globals, queue) = registry_queue_init::<State>(&connection)?;
+    let activation = globals.bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ());
+    globals.destroy();
+    let activation = activation?;
+    activation.activate(token, &surface);
+    activation.destroy();
+    connection.flush()?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

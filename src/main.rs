@@ -22,6 +22,14 @@ enum Content {
     Text(String),
     Png(Image),
 }
+impl Content {
+    fn save(&self, db: &History) -> anyhow::Result<i64> {
+        match self {
+            Self::Text(body) => db.save(None, body, ""),
+            Self::Png(image) => db.save_png(&image.bytes, "图片 PNG", ""),
+        }
+    }
+}
 fn read(cx: &App) -> Option<Content> {
     let item = cx.read_from_clipboard()?;
     if let Some(text) = item.text() {
@@ -102,11 +110,7 @@ impl Model {
             return;
         }
         if let Some(content) = &value {
-            let result = match content {
-                Content::Text(body) => self.db.save(None, body, ""),
-                Content::Png(image) => self.db.save_png(&image.bytes, "图片 PNG", ""),
-            };
-            match result {
+            match content.save(&self.db) {
                 Ok(_) => self.status.clear(),
                 Err(e) => {
                     self.status = e.to_string();
@@ -265,7 +269,9 @@ fn main() -> anyhow::Result<()> {
     };
     let path = zhifan::path()?;
     #[cfg(target_os = "linux")]
-    let Some(requests) = instance::acquire(&path, mode)? else {
+    let startup = instance::Request::new(mode);
+    #[cfg(target_os = "linux")]
+    let Some(requests) = instance::acquire(&path, &startup)? else {
         return Ok(());
     };
     let db = History::open(rusqlite::Connection::open(path)?)?;
@@ -396,8 +402,10 @@ fn main() -> anyhow::Result<()> {
                 while let Ok(request) = requests.recv().await {
                     if cx
                         .update(|cx| {
-                            if let Err(e) = open(model.clone(), request, String::new(), cx) {
+                            if let Err(e) = open(model.clone(), request.mode, String::new(), cx) {
                                 eprintln!("无法打开知返: {e}");
+                            } else {
+                                wayland::activate(&model, request, cx);
                             }
                         })
                         .is_err()
@@ -421,10 +429,12 @@ fn main() -> anyhow::Result<()> {
             eprintln!("{e:#}");
             cx.quit()
         } else if mode == Launch::History
-            && let Err(e) = open(model, Launch::History, String::new(), cx)
+            && let Err(e) = open(model.clone(), Launch::History, String::new(), cx)
         {
             eprintln!("{e:#}")
         }
+        #[cfg(target_os = "linux")]
+        wayland::activate(&model, startup, cx);
     });
     Ok(())
 }
