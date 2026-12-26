@@ -1,7 +1,10 @@
 use super::{Command, Panel};
 use gpui::{AppContext, Context, Window};
 use std::collections::HashSet;
-use zhifan::{batch::Change, deletion::Review};
+use zhifan::{
+    batch::Change,
+    deletion::{Review, Undo},
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -20,6 +23,8 @@ pub(super) enum Action {
     All,
     Tags,
     AskDelete,
+    Reversible,
+    Restore,
     Apply(Change),
 }
 
@@ -77,6 +82,60 @@ impl Selection {
 }
 
 impl Panel {
+    fn offer_undo(&mut self, undo: Undo, cx: &mut Context<Self>) {
+        let timer = cx.spawn(async move |weak, cx| {
+            loop {
+                gpui::Timer::after(std::time::Duration::from_secs(1)).await;
+                let keep = weak.update(cx, |p, cx| {
+                    if p.undo
+                        .as_ref()
+                        .is_some_and(|(u, _)| u.remaining().is_zero())
+                    {
+                        p.undo = None;
+                    }
+                    if !p.hidden {
+                        cx.notify();
+                    }
+                    p.undo.is_some()
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.undo = Some((undo, timer));
+    }
+
+    fn restore_delete(&mut self, cx: &mut Context<Self>) {
+        if self.selection.mode != Mode::Off {
+            return;
+        }
+        let Some((mut undo, _timer)) = self.undo.take() else {
+            return;
+        };
+        self.selection.mode = Mode::Saving;
+        let model = self.model.clone();
+        cx.spawn(async move |weak, cx| {
+            let (result, undo) = cx
+                .background_spawn(async move { (undo.restore(), undo) })
+                .await;
+            let _ = weak.update(cx, |p, cx| {
+                p.selection = Selection::default();
+                match result {
+                    Ok(n) => p.message = format!("已恢复 {n} 条 · 未共享"),
+                    Err(_) if undo.remaining().is_zero() => p.message = "撤销已超时".into(),
+                    Err(_) => {
+                        p.message = "恢复失败，未覆盖现有记录".into();
+                        p.offer_undo(undo, cx);
+                    }
+                }
+                cx.notify();
+            });
+            let _ = cx.update(|cx| model.update(cx, |_, cx| cx.notify()));
+        })
+        .detach();
+    }
+
     pub(super) fn manage(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         use Action::*;
         if !self.history || self.selection.mode == Mode::Saving {
@@ -87,6 +146,7 @@ impl Panel {
         self.message.clear();
         cx.notify();
         match action {
+            Restore => self.restore_delete(cx),
             Start => self.selection.mode = Mode::Picking,
             Cancel => match self.selection.mode {
                 Mode::Tags | Mode::Confirm => self.selection.cancel_review(),
@@ -145,7 +205,16 @@ impl Panel {
                     });
                 }));
             }
-            Apply(change) => {
+            Apply(_) | Reversible => {
+                let reversible = action == Reversible;
+                if reversible && self.undo.is_some() {
+                    return;
+                }
+                let change = if let Apply(change) = action {
+                    change
+                } else {
+                    Change::Delete
+                };
                 let mode = self.selection.mode;
                 if !matches!(
                     (mode, change),
@@ -169,15 +238,24 @@ impl Panel {
                     let result = cx
                         .background_spawn(async move {
                             match (change, review) {
-                                (Change::Delete, Some(plan)) => plan.confirm(&path, &ids),
+                                (Change::Delete, Some(plan)) if reversible => plan
+                                    .delete_with_undo(&path, &ids)
+                                    .map(|undo| (undo.count(), Some(undo))),
+                                (Change::Delete, Some(plan)) => {
+                                    plan.confirm(&path, &ids).map(|n| (n, None))
+                                }
                                 (Change::Delete, None) => anyhow::bail!("请重新核对删除记录"),
-                                _ => zhifan::History::apply_batch(&path, &ids, change, &tags),
+                                _ => zhifan::History::apply_batch(&path, &ids, change, &tags)
+                                    .map(|n| (n, None)),
                             }
                         })
                         .await;
                     let _ = weak.update(cx, |p, cx| {
                         match result {
-                            Ok(n) => {
+                            Ok((n, undo)) => {
+                                if let Some(undo) = undo {
+                                    p.offer_undo(undo, cx);
+                                }
                                 p.selection = Selection::default();
                                 p.message = if change == Change::Delete {
                                     format!("已删除 {n} 条")

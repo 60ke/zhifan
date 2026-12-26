@@ -108,10 +108,18 @@ cargo run --locked
 - 列表聚焦时，Ctrl+A 或 ⌘A 全选当前搜索结果，再按一次清空选择。修改筛选条件会退出多选。全选后收到的新记录不会自动选中。
 - 多选时用方向键移动，空格切换选择，Shift+空格连续选择。按 T 整理标签，回车添加，或点击「移除标签」。只撤销实际修改了标签的条目的 MCP 共享。
 - F 收藏，Shift+F 取消收藏。批量操作仅提供撤销共享，新增共享仍需逐条授权。
-- Delete 打开[永久删除确认](design/runtime-delete-review.png)，必须点击确认按钮才执行。Esc 取消当前操作，再按一次退出多选。
-- 确认页列出收藏、图片、共享记录和关联暂存草稿的数量。类别可能重叠。手动选中的收藏也会删除，已被 MCP 客户端读取的副本无法收回。删除后无法撤销。
+- Delete 打开[删除确认](design/runtime-delete-review.png)，必须点击确认按钮才执行。Esc 取消当前操作，再按一次退出多选。
+- 确认页列出收藏、图片、共享记录和关联暂存草稿的数量。类别可能重叠。手动选中的收藏也会删除，已被 MCP 客户端读取的副本无法收回。「确认永久删除」立即执行，不提供撤销。
 - 批量删除和编辑器里的单条删除都会在执行前重新核对。确认期间，其他窗口修改了选中记录、替换了图片或更新了暂存草稿，知返会取消删除，请核对后重试。新复制的其他记录不会加入或阻止本次删除。
 - 一次批量修改在同一个事务内执行。任一条写入失败时整批回滚。
+
+#### 撤销一次手动删除
+
+在「全部历史」中多选一条或多条记录，按 Delete 后点击「可撤销删除」。记录立即移出数据库，知返只在内存中保留这一批的恢复数据。60 秒内点[撤销删除](design/runtime-undo.png)，或让列表获得焦点后按 Ctrl+Z（macOS 也可用 ⌘Z）。退出应用或销毁历史窗口会提前结束撤销机会。超时后无法恢复。
+
+- 每次仅暂存一批，最多 1000 条，正文、标签与 PNG 合计不超过 16 MiB。超过容量时整批保留，请分批操作。含暂存草稿时，先处理草稿才能使用此选项。
+- 撤销保留原编号、时间、排序、标签、收藏及图片。**不会恢复 MCP 共享**。在「已共享」中删除后，撤销的记录可在「所有类型」中找到。原有的保留天数规则仍生效。
+- 如重新导入的内容占用了原标识，恢复会整批取消，现有记录保持原样。内存暂存不写入 JSON 归档。编辑器中的永久删除、设置清理与自动过期都不使用这个暂存区。
 
 ### 搜索正文与标签
 
@@ -260,6 +268,8 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan
+# 检查实际 60 秒撤销期限
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/undo.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan

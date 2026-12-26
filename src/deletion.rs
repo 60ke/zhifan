@@ -1,9 +1,11 @@
 //! A deletion review contains only row identities, change tokens and counts.
 //! It never pins a SQLite transaction while waiting for a user decision.
+mod undo;
 use super::History;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{collections::HashSet, path::Path};
+pub use undo::Undo;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     // Unedited text needs no extra row. Image bytes never cross the review

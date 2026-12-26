@@ -127,7 +127,7 @@ def check(path):
     time.sleep(0.45)
     with sqlite3.connect(path) as db:
         db.execute("UPDATE clips SET body='revised' WHERE id=2")
-    click(history, 449, 450)
+    click(history, 795, 466)
     time.sleep(0.55)
     assert len(rows()) == 3
     with sqlite3.connect(path) as db:
@@ -138,7 +138,7 @@ def check(path):
     with sqlite3.connect(path) as db:
         db.execute("INSERT INTO clips(body,tags) VALUES('new','ux')")
     time.sleep(1.3)
-    click(history, 449, 450)
+    click(history, 795, 466)
     time.sleep(0.4)
     assert rows() == [(1, "test", 1, 1), (4, "ux", 0, 0)], rows()
     print(

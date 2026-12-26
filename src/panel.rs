@@ -111,6 +111,7 @@ impl SearchTask {
 
 pub struct Panel {
     selection: Selection,
+    undo: Option<(zhifan::deletion::Undo, Task<()>)>,
     picker: Option<picker::Picker>,
     review: Option<Review>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -270,6 +271,7 @@ impl Panel {
         cx.on_release(|p, cx| p.images.release(cx)).detach();
         let mut p = Self {
             selection: Selection::default(),
+            undo: None,
             review: None,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             native_target: None,
@@ -1549,6 +1551,19 @@ impl Render for Panel {
                     p.trigger(if key == "," { Settings } else { ShowHistory }, w, cx);
                     return;
                 }
+                if p.undo.is_some()
+                    && key == "z"
+                    && (mods.control || mods.platform)
+                    && !mods.shift
+                    && !mods.alt
+                    && !e.is_held
+                    && p.selection.mode == Mode::Off
+                {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    p.trigger(Manage(Bulk::Restore), w, cx);
+                    return;
+                }
                 if p.history
                     && p.selection.mode != Mode::Confirm
                     && p.selection.mode != Mode::Tags
@@ -1727,17 +1742,38 @@ impl Render for Panel {
                 .bg(gradient(surface));
             let page =
                 match self.selection.mode {
+                    Mode::Saving if count == 0 => page.child("正在恢复记录…"),
                     Mode::Saving => page.child(format!("正在处理 {count} 条记录…")),
                     Mode::Confirm => {
                         if let Some(plan) = &self.selection.review {
-                            page.child(format!("永久删除选中的 {count} 条记录？此操作无法撤销。"))
-                                .child(plan.summary())
-                                .child(
-                                    line().child(btn("取消", Manage(Bulk::Cancel))).child(
+                            let blocked = if self.undo.is_some() {
+                                Some("上一批仍可撤销，暂不能再次暂存")
+                            } else {
+                                plan.undo_blocker()
+                            };
+                            page.child(format!("删除选中的 {count} 条记录？"))
+                            .child(plan.summary())
+                            .child(div().text_size(px(13.)).text_color(rgb(muted)).child(
+                                blocked.unwrap_or(
+                                    "可撤销删除仅在内存中暂存 60 秒，退出即失效。恢复后不再共享。",
+                                ),
+                            ))
+                            .child(
+                                line()
+                                    .flex_wrap()
+                                    .child(btn("取消", Manage(Bulk::Cancel)))
+                                    .when(blocked.is_none(), |s| {
+                                        s.child(
+                                            btn("可撤销删除", Manage(Bulk::Reversible))
+                                                .text_color(rgb(accent)).bg(rgb(card)),
+                                        )
+                                    })
+                                    .child(div().flex_1())
+                                    .child(
                                         btn("确认永久删除", Manage(Bulk::Apply(Change::Delete)))
                                             .text_color(rgb(danger_color(theme))),
                                     ),
-                                )
+                            )
                         } else {
                             page.child(format!("正在核对 {count} 条记录…"))
                                 .child(line().child(btn("取消", Manage(Bulk::Cancel))))
@@ -1935,6 +1971,13 @@ impl Render for Panel {
             width - 16.
         };
         let span = (span - if self.history { 36. } else { 0. }).max(1.);
+        let extra_undo_row =
+            self.undo.is_some() && self.selection.mode == Mode::Off && width < 600.;
+        let span = if extra_undo_row {
+            (span - 36.).max(1.)
+        } else {
+            span
+        };
         let previous_step = self.step;
         let previous_span = self.span;
         self.span = span;
@@ -2134,8 +2177,20 @@ impl Render for Panel {
                     ),
             );
         } else if self.history {
+            let undo_button = || {
+                self.undo.as_ref().map(|(undo, _)| {
+                    let seconds = undo.remaining().as_secs_f32().ceil() as u64;
+                    btn(&format!("撤销删除 · {seconds}s"), Manage(Bulk::Restore))
+                        .text_color(rgb(accent))
+                        .bg(rgb(card))
+                })
+            };
+            if extra_undo_row {
+                root = root.children(undo_button());
+            }
             root = root.child(
                 line()
+                    .when(!extra_undo_row, |s| s.children(undo_button()))
                     .child(btn("多选", Manage(Bulk::Start)).text_color(rgb(accent)))
                     .children(
                         [
