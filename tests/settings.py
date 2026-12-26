@@ -30,6 +30,8 @@ def check(path):
         key("Control_L", "Tab")  # sharing -> appearance
         key("Control_L", "Shift_L", "Tab")
         key("Shift_L", "Tab")  # revoke
+        key("Shift_L", "Tab")  # TOML
+        key("Shift_L", "Tab")  # JSON
         key("Shift_L", "Tab")  # enable
         key("Return")
         assert db.execute("SELECT value FROM settings WHERE key='mcp'").fetchone() == ("on",)
@@ -43,22 +45,25 @@ def check(path):
         print("Keyboard settings, compact tabs and explicit confirmation OK")
         focus(history)
         click(history, 1138, 24)
-        click(history, 668, 598)
+        click(history, 668, 662)
         click(history, 445, 464)
         assert rows() == [(1, 0), (2, 0), (3, 0)]
         key("Escape")
         click(history, 1138, 24)
         db.execute("UPDATE clips SET favorite=1 WHERE id=1")
-        click(history, 154, 629)
+        time.sleep(0.35)
+        click(history, 154, 638)
         key("Escape")
         assert len(rows()) == 3
-        click(history, 154, 629)
+        time.sleep(0.35)
+        click(history, 154, 638)
         db.execute("INSERT INTO clips(body) VALUES('new')")
         click(history, 445, 464)
         assert len(rows()) == 4
         key("Escape")
         click(history, 1138, 24)
-        click(history, 154, 629)
+        time.sleep(0.35)
+        click(history, 154, 638)
         click(history, 445, 464)
         assert rows() == [(1, 0)], rows()
         key("Escape")
@@ -80,9 +85,8 @@ def check(path):
         key("Tab")
         key("Return")  # cancel
         key("Control_L", "Tab")
-        key("Shift_L", "Tab")
-        key("Shift_L", "Tab")
-        key("Shift_L", "Tab")
+        for _ in range(5):  # revoke, TOML, JSON, enable, disable
+            key("Shift_L", "Tab")
         key("Return")
         assert db.execute("SELECT value FROM settings WHERE key='mcp'").fetchone() == ("off",)
         assert rows() == [(1, 0)]

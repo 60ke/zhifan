@@ -4,6 +4,50 @@ use rmcp::{
     model::{ServerCapabilities, ServerInfo},
     tool, tool_handler, tool_router,
 };
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ConfigFormat {
+    Json,
+    Toml,
+}
+
+impl ConfigFormat {
+    pub(crate) fn client_config(self) -> anyhow::Result<String> {
+        let path = std::env::current_exe()?;
+        anyhow::ensure!(path.is_file(), "请重启知返后再复制配置");
+        let command = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("程序路径不是有效的 UTF-8"))?;
+        Ok(self.render(command))
+    }
+
+    fn render(self, command: &str) -> String {
+        match self {
+            Self::Json => serde_json::to_string_pretty(&serde_json::json!({
+                "mcpServers": {"zhifan": {"command":command, "args":["--mcp"]}}
+            }))
+            .expect("serializing JSON values"),
+            Self::Toml => {
+                // TOML basic strings also require escaping DEL.
+                let quoted = serde_json::Value::from(command)
+                    .to_string()
+                    .replace('\u{7f}', "\\u007f");
+                format!("[mcp_servers.zhifan]\ncommand = {quoted}\nargs = [\"--mcp\"]\n")
+            }
+        }
+    }
+}
+
+#[test]
+fn client_configuration_preserves_special_paths() {
+    let path = "C:\\知返 app\\\"test\"\n\u{7f}.exe";
+    let json: serde_json::Value = serde_json::from_str(&ConfigFormat::Json.render(path)).unwrap();
+    assert_eq!(json["mcpServers"]["zhifan"]["command"], path);
+    assert_eq!(
+        ConfigFormat::Toml.render(path).lines().nth(1),
+        Some(r#"command = "C:\\知返 app\\\"test\"\n\u007f.exe""#)
+    );
+}
+
 #[derive(Clone)]
 struct Server;
 #[derive(serde::Deserialize, schemars::JsonSchema)]

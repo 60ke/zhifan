@@ -4,6 +4,8 @@ use std::{
     rc::Rc,
 };
 
+pub(super) const MCP_COPIED: &str = "配置已复制";
+
 actions!(zhifan_settings, [NextControl, PreviousControl]);
 
 pub(crate) fn bind_settings_keys(cx: &mut App) {
@@ -425,7 +427,7 @@ impl Panel {
                 .when(!narrow, |s| s.child(help(&m.recording.label())))
                 .child(btn(if narrow { "退出" } else { "退出知返" }, Quit).text_color(rgb(muted))),
         );
-        if !msg.is_empty() {
+        if !msg.is_empty() && msg != MCP_COPIED {
             root = root.child(help(msg).text_color(rgb(accent)))
         }
         let mut page = div()
@@ -641,7 +643,10 @@ impl Panel {
             group("MCP 共享")
                 .child(row().child(label("本机服务")).child(selected("关闭",Mcp(false),!on)).child(selected("启用",Mcp(true),on)))
                 .child(help("仅提供手动授权的文本。所有连接本机数据库的 MCP 客户端都能读取。关闭服务会隐藏记录，重新启用时有效授权仍可用。"))
-                .child(row().child(label("启动参数")).child(div().font_family("monospace").child("--mcp")))
+                .child(row().child(if msg == MCP_COPIED { label("已复制").text_color(rgb(accent)) } else { label("连接配置") })
+                    .child(link("复制 JSON", CopyMcp(crate::mcp::ConfigFormat::Json)))
+                    .child(link("复制 TOML", CopyMcp(crate::mcp::ConfigFormat::Toml))))
+                .child(help("JSON 用于 mcpServers，TOML 用于 Codex。配置含 --mcp 参数，复制不会启用共享。"))
                 .child(row().child(btn("撤销全部共享",Cleanup("revoke")).text_color(rgb(danger))))
         };
         if wide {

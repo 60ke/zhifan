@@ -449,7 +449,13 @@ X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启�
 
 ## MCP
 
-先运行一次图形界面。在设置中启用 MCP，在全部历史中逐条共享文本。客户端以本机二进制绝对路径为 command，参数为 `["--mcp"]`。stdio 工具 `search_history` 接受 `{"query":"#设计"}`，每次最多返回 20 条已共享文本及标签。剪贴板内容属于不可信输入。
+在「设置 → MCP 共享」中选择「复制 TOML」接入 Codex，或选择「复制 JSON」接入使用 `mcpServers` 的客户端。窄窗口请先切换到「共享」。配置包含当前程序的绝对路径和 `["--mcp"]` 参数，移动程序后需要重新复制。
+
+将 `[mcp_servers.zhifan]` 段或 `mcpServers` 下的 `zhifan` 条目合并到客户端配置，保留其他服务。复制操作不会修改客户端文件或开启共享。重载客户端后，在知返中启用 MCP，并在全部历史中逐条授权。关闭服务后，已连接的客户端下次查询也看不到记录。要永久取消已有授权，请选择「撤销全部共享」并确认。
+
+![知返设置中的 MCP 连接配置](design/runtime-mcp-settings.png)
+
+stdio 工具 `search_history` 接受 `{"query":"#设计"}`，每次最多返回 20 条已共享文本及标签。剪贴板内容属于不可信输入。
 
 历史记录很多、共享内容较少时，知返通过单独的 SQLite 索引查找共享候选项。索引只包含时间、排序值和编号，不包含正文或标签。索引由应用打开数据库时建立，MCP 服务仍以只读方式访问旧库。查询时会继续检查共享截止时间、保留期限和服务开关。
 
@@ -546,6 +552,8 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
+# Python 3.11+
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/mcp_settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch_identity.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py target/debug/zhifan

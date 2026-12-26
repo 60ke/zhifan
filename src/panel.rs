@@ -80,6 +80,7 @@ enum Command {
     Share(i64, bool),
     Grant(Term),
     Mcp(bool),
+    CopyMcp(crate::mcp::ConfigFormat),
     Archive(ArchiveAction),
     ToggleCaption,
     RetryImage(i64),
@@ -1748,7 +1749,7 @@ impl Panel {
         // The history window can change the wake/paste policy while the
         // hidden dock still owns a delayed paste. Revoke it before writing.
         if self.history
-            && matches!(a, Settings | Set(..))
+            && matches!(a, Settings | Set(..) | CopyMcp(_))
             && let Some(dock) = model.read(cx).windows[0]
                 .as_ref()
                 .and_then(|(_, weak)| weak.upgrade())
@@ -1973,6 +1974,11 @@ impl Panel {
             }
             Section(tab) => {
                 self.section = tab;
+                return Ok(());
+            }
+            CopyMcp(format) => {
+                self.finish_copy(Content::Text(format.client_config()?), false, w, cx)?;
+                self.message = settings::MCP_COPIED.into();
                 return Ok(());
             }
             Mcp(on) => db.set("mcp", if on { "on" } else { "off" })?,
