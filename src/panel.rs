@@ -23,6 +23,7 @@ enum Command {
     Remove(i64),
     Share(i64, bool),
     Mcp(bool),
+    Archive(bool),
     Cleanup(&'static str),
     ConfirmCleanup,
     CancelCleanup,
@@ -46,6 +47,7 @@ pub struct Panel {
     tags: Entity<InputState>,
     editing: Option<i64>,
     confirm_delete: bool,
+    archiving: bool,
     pending: Option<&'static str>,
     images: std::collections::HashMap<i64, Arc<Image>>,
     rows: Vec<Clip>,
@@ -137,6 +139,7 @@ impl Panel {
             editing: None,
             confirm_delete: false,
             pending: None,
+            archiving: false,
             images: Default::default(),
             rows: vec![],
             selected: 0,
@@ -502,13 +505,65 @@ impl Panel {
                     .min(self.extent);
                 return Ok(());
             }
-            Edit(..) | Close | Quit => unreachable!(),
+            Edit(..) | Close | Quit | Archive(_) => unreachable!(),
         }
         model.update(cx, |_, cx| cx.notify());
         Ok(())
     }
+    fn choose_archive(&mut self, import: bool, cx: &mut Context<Self>) {
+        if self.archiving {
+            return;
+        }
+        let input = import.then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("导入 JSON 备份".into()),
+            })
+        });
+        let output = (!import).then(|| {
+            let home = directories::BaseDirs::new()
+                .map(|d| d.home_dir().to_owned())
+                .unwrap_or_default();
+            cx.prompt_for_new_path(&home, Some("zhifan-history.json"))
+        });
+        self.archiving = true;
+        self.message = "请选择文件".into();
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let result: anyhow::Result<String> = async {
+                let selected = match (input, output) {
+                    (Some(rx), _) => rx.await??.and_then(|paths| paths.into_iter().next()),
+                    (_, Some(rx)) => rx.await??,
+                    _ => None,
+                };
+                let Some(path) = selected else {
+                    return Ok("已取消".into());
+                };
+                weak.update(cx, |p, cx| {
+                    p.message = "正在处理备份…".into();
+                    cx.notify()
+                })?;
+                cx.background_spawn(async move { archive(import, &path) })
+                    .await
+            }
+            .await;
+            let _ = weak.update(cx, |p, cx| {
+                p.archiving = false;
+                p.message = result.unwrap_or_else(|e| format!("备份操作失败 · {e}"));
+                if import {
+                    p.model.update(cx, |_, cx| cx.notify());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
-        if let Command::Edit(id, tag) = a {
+        if let Command::Archive(import) = a {
+            self.choose_archive(import, cx)
+        } else if let Command::Edit(id, tag) = a {
             let Some(row) = self.rows.iter().find(|r| r.id == id) else {
                 return;
             };
@@ -739,6 +794,13 @@ impl Render for Panel {
                         .child(btn("退出知返", Quit))
                         .child(msg.clone()),
                 );
+            page = page.child(
+                line()
+                    .flex_wrap()
+                    .child(btn("导入 JSON", Archive(true)))
+                    .child(btn("导出 JSON", Archive(false)))
+                    .child("明文备份 · 不包含设置与共享授权"),
+            );
             if let Some(action) = self.pending {
                 let prompt = match action {
                     "clear" => "将永久删除所有未收藏记录，包括图片和已共享的文本。".into(),

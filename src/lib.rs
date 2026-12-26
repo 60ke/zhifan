@@ -1,3 +1,4 @@
+pub mod archive;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::PathBuf;
@@ -51,9 +52,24 @@ impl History {
           tags TEXT DEFAULT '' NOT NULL, favorite INTEGER DEFAULT 0 NOT NULL,
           shared INTEGER DEFAULT 0 NOT NULL, created INTEGER DEFAULT(unixepoch()) NOT NULL);
         CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY, png BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS archive_ids(clip_id INTEGER PRIMARY KEY,origin TEXT UNIQUE NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS archive_insert AFTER INSERT ON clips BEGIN
+          INSERT INTO archive_ids VALUES(NEW.id,lower(hex(randomblob(16))));
+        END;
+        CREATE TRIGGER IF NOT EXISTS archive_delete AFTER DELETE ON clips BEGIN
+          DELETE FROM archive_ids WHERE clip_id=OLD.id;
+        END;
+        INSERT INTO archive_ids SELECT id,lower(hex(randomblob(16))) FROM clips
+          WHERE NOT EXISTS(SELECT 1 FROM archive_ids WHERE clip_id=clips.id);
+        CREATE INDEX IF NOT EXISTS clips_created ON clips(created,id);",
         )?;
         Ok(Self(db))
+    }
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .0
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
     }
     pub fn setting(&self, key: &str) -> Option<String> {
         self.0
@@ -72,6 +88,7 @@ impl History {
             !body.trim().is_empty() && body.len() <= 262144,
             "内容为空或超过 256 KiB"
         );
+        ensure!(tags.len() <= 4096, "标签过长");
         let tags = normalize(tags);
         ensure!(tags.len() <= 512, "标签过长");
         if let Some(id) = id {
@@ -94,6 +111,13 @@ impl History {
     }
 
     pub fn save_png(&self, bytes: &[u8], label: &str, tags: &str) -> Result<i64> {
+        let tx = self.0.unchecked_transaction()?;
+        let id = self.save(None, label, tags)?;
+        self.attach_png(id, bytes)?;
+        tx.commit()?;
+        Ok(id)
+    }
+    fn attach_png(&self, id: i64, bytes: &[u8]) -> Result<()> {
         ensure!(
             bytes.len() <= 8 * 1024 * 1024
                 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -106,11 +130,9 @@ impl History {
             width > 0 && height > 0 && width.saturating_mul(height) <= 12_000_000,
             "图片尺寸超限"
         );
-        let tx = self.0.unchecked_transaction()?;
-        let id = self.save(None, label, tags)?;
-        tx.execute("INSERT INTO images VALUES(?,?)", params![id, bytes])?;
-        tx.commit()?;
-        Ok(id)
+        self.0
+            .execute("INSERT INTO images VALUES(?,?)", params![id, bytes])?;
+        Ok(())
     }
     pub fn duplicate(&self, source: i64, body: &str, tags: &str) -> Result<i64> {
         let tx = self.0.unchecked_transaction()?;
@@ -216,7 +238,7 @@ impl History {
             (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention' AND value IN ('7','30','90')), 1000000))
         AND CASE WHEN ?3 THEN instr(' '||lower(tags)||' ',' '||lower(?4)||' ')
         ELSE instr(lower(body),lower(?4)) OR instr(lower(tags),lower(?4)) END
-        ORDER BY id DESC LIMIT ?5")?;
+        ORDER BY created DESC,id DESC LIMIT ?5")?;
         let rows = stmt.query_map(
             params![
                 favorites,

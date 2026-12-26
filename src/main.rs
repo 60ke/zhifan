@@ -198,7 +198,31 @@ fn open(model: Entity<Model>, mode: Launch, query: String, cx: &mut App) -> anyh
     })?;
     Ok(())
 }
+fn archive(import: bool, path: &std::path::Path) -> anyhow::Result<String> {
+    let db = History::open(rusqlite::Connection::open(zhifan::path()?)?)?;
+    if import {
+        Ok(db.import_archive(path)?.to_string())
+    } else {
+        Ok(format!("已导出 {} 条", db.export_archive(path)?))
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    if let Some(mode @ ("--import" | "--export")) = std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|s| s.to_str())
+    {
+        let Some(path) = std::env::args_os().nth(2) else {
+            anyhow::bail!("请提供 JSON 文件路径")
+        };
+        anyhow::ensure!(std::env::args_os().len() == 3, "只支持一个文件路径");
+        println!(
+            "{}",
+            archive(mode == "--import", std::path::Path::new(&path))?
+        );
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         return mcp::run();
     }
@@ -240,10 +264,16 @@ fn main() -> anyhow::Result<()> {
             // Recheck occasionally, especially sparingly for large PNG payloads.
             cx.spawn(async move |weak, cx| {
                 let mut delay = 500;
+                let mut version = None;
                 loop {
                     Timer::after(Duration::from_millis(delay)).await;
                     let Ok(next) = weak.update(cx, |m: &mut Model, cx| {
                         m.poll(cx);
+                        if let Ok(current) = m.db.data_version()
+                            && version.replace(current) != Some(current)
+                        {
+                            cx.notify();
+                        }
                         match (&m.last, has_events) {
                             (Some(Content::Png(_)), true) => 5000,
                             (_, true) => 1000,
