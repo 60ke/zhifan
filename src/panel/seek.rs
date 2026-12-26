@@ -1,6 +1,6 @@
 //! Position within the visible search results. Seeking must never run Copy.
 use super::{Anchor, Panel};
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 use std::{cell::Cell, rc::Rc};
 
 struct Drag {
@@ -15,6 +15,7 @@ pub(super) struct Seek {
     pub number: Option<String>,
     by_id: bool,
     waiting: bool,
+    invalid_paste: bool,
 }
 
 fn index(x: f32, width: f32, count: usize) -> Option<usize> {
@@ -43,6 +44,21 @@ fn resolve(value: &str, by_id: bool, ids: &[i64]) -> Option<usize> {
 }
 
 impl Seek {
+    fn replace_number(&mut self, text: Option<&str>) {
+        let Some(value) = &mut self.number else {
+            return;
+        };
+        // Never let a failed paste submit the previous number on Enter.
+        self.waiting = false;
+        value.clear();
+        let digits = text.unwrap_or_default().trim();
+        self.invalid_paste =
+            !(1..=20).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit());
+        if !self.invalid_paste {
+            value.push_str(digits);
+        }
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -103,6 +119,12 @@ impl Panel {
         }
     }
 
+    pub(super) fn paste_number(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        self.seek.replace_number(text.as_deref());
+        cx.notify();
+    }
+
     pub fn seek_key(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.seek.dragging() {
             if key == "escape"
@@ -129,7 +151,13 @@ impl Panel {
                     self.seek.waiting = false;
                     self.seek.by_id = !self.seek.by_id;
                 }
+                "delete" => {
+                    self.seek.waiting = false;
+                    self.seek.invalid_paste = false;
+                    value.clear();
+                }
                 "backspace" => {
+                    self.seek.invalid_paste = false;
                     self.seek.waiting = false;
                     value.pop();
                 }
@@ -141,6 +169,7 @@ impl Panel {
                 }
                 _ if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() && value.len() < 20 => {
                     self.seek.waiting = false;
+                    self.seek.invalid_paste = false;
                     value.push_str(key)
                 }
                 _ => return,
@@ -149,7 +178,14 @@ impl Panel {
         cx.notify();
     }
 
-    pub fn number_bar(&self, value: &str, accent: u32, card: u32, cx: &Context<Self>) -> Div {
+    pub fn number_bar(
+        &self,
+        value: &str,
+        narrow: bool,
+        accent: u32,
+        card: u32,
+        cx: &Context<Self>,
+    ) -> Div {
         let allowed = resolve(value, self.seek.by_id, &self.ids).is_some();
         let button = |label: &'static str, key: &'static str| {
             div()
@@ -168,19 +204,23 @@ impl Panel {
                     }),
                 )
         };
-        let prompt = if value.is_empty() {
+        let prompt = if self.seek.invalid_paste {
+            "请粘贴纯数字".into()
+        } else if value.is_empty() {
             if self.seek.by_id {
-                "输入本地 ID".into()
+                "输入或粘贴 ID".into()
             } else {
-                "输入序号".into()
+                "输入或粘贴序号".into()
             }
         } else {
             format!("{value}▏")
         };
+        let compact = narrow && !value.is_empty();
         let mut row = div()
             .flex()
             .items_center()
             .gap_2()
+            .when(compact, |s| s.gap_1())
             .text_size(px(13.))
             .child(button("取消", "escape"))
             .child(button(
@@ -195,7 +235,8 @@ impl Panel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .max_w(px(185.))
+                    .max_w(px(200.))
+                    .when(compact, |s| s.text_size(px(12.)))
                     .rounded_md()
                     .bg(rgb(card))
                     .px_2()
@@ -203,21 +244,28 @@ impl Panel {
                     .text_color(rgb(accent))
                     .child(prompt),
             )
-            .child(if self.searching.is_some() {
-                "查找中".to_owned()
-            } else if self.ids.is_empty() {
-                "无结果".to_owned()
-            } else if self.seek.by_id {
-                "本地 ID".to_owned()
-            } else {
-                format!("1 – {}", self.ids.len())
-            });
+            .when(
+                !compact || (self.ids.is_empty() && self.searching.is_none()),
+                |s| {
+                    s.child(if self.searching.is_some() {
+                        "查找中".to_owned()
+                    } else if self.ids.is_empty() {
+                        "无结果".to_owned()
+                    } else if self.seek.by_id {
+                        "本地 ID".to_owned()
+                    } else {
+                        format!("1 – {}", self.ids.len())
+                    })
+                },
+            );
         if self.searching.is_some() && self.seek.waiting {
             row = row.child("等待定位");
         } else if allowed || (self.searching.is_some() && !value.is_empty()) {
-            row = row.child(button("跳转 ↵", "enter"));
+            row = row.child(button(if compact { "跳转" } else { "跳转 ↵" }, "enter"));
         } else if !value.is_empty() && !self.ids.is_empty() {
-            row = row.child(if self.seek.by_id {
+            row = row.child(if compact && self.seek.by_id {
+                "无匹配"
+            } else if self.seek.by_id {
                 "当前无匹配"
             } else {
                 "超出范围"
@@ -332,6 +380,32 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::{index, parse, resolve};
+    #[test]
+    fn pasting_replaces_the_whole_number_and_cancels_pending_jumps() {
+        let mut seek = super::Seek {
+            number: Some("9".into()),
+            by_id: true,
+            ..Default::default()
+        };
+        for text in [
+            None,
+            Some(" "),
+            Some("-1"),
+            Some("1\n2"),
+            Some("ID: 3"),
+            Some("１"),
+            Some("123456789012345678901"),
+        ] {
+            seek.replace_number(Some("  1234567890123456789\r\n"));
+            assert_eq!(seek.number.as_deref(), Some("1234567890123456789"));
+            assert!(!seek.invalid_paste);
+            seek.waiting = true;
+            seek.replace_number(text);
+            assert!(seek.invalid_paste && seek.by_id && !seek.waiting);
+            assert_eq!(seek.number.as_deref(), Some(""));
+        }
+    }
+
     #[test]
     fn stable_ids_are_distinct_from_positions() {
         let ids = [42, 8, 1];

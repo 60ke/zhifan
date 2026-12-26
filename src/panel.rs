@@ -2704,7 +2704,15 @@ impl Render for Panel {
                 if p.seek.dragging() || p.seek.number.is_some() {
                     w.prevent_default();
                     cx.stop_propagation();
-                    if !mods.control && !mods.alt && !mods.platform {
+                    if p.seek.number.is_some()
+                        && key == "v"
+                        && (mods.control || mods.platform)
+                        && !mods.alt
+                        && !mods.shift
+                        && !e.is_held
+                    {
+                        p.paste_number(cx);
+                    } else if !mods.control && !mods.alt && !mods.platform {
                         p.seek_key(key, cx);
                     }
                     return;
@@ -4029,7 +4037,7 @@ impl Render for Panel {
             .when(!compact, |s| s.child(tabs()))
             .child(actions);
         let mut root = if let Some(value) = &self.seek.number {
-            root.child(self.number_bar(value, accent, card, cx))
+            root.child(self.number_bar(value, narrow, accent, card, cx))
         } else {
             root.child(top)
         };
