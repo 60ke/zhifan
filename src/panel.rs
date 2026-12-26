@@ -635,13 +635,13 @@ impl Panel {
     fn defer_refresh(&mut self) {
         self.searching = None;
         if !self.refresh_on_show {
-            // Follow new arrivals at the head during the same day. Keep an
-            // anchor in reserve only for a rolling query crossing midnight.
-            self.deferred_first = if self.criteria.rolling() && self.selected == 0 {
-                self.ids.first().map(|&id| self.anchor_for(id))
-            } else {
-                None
-            };
+            // Keep the old head across coalesced refreshes. A new arrival can
+            // take its place, but a deleted head must not transfer a queued copy.
+            if self.selected == 0
+                && let Some(&id) = self.ids.first()
+            {
+                self.deferred_first = Some(self.anchor_for(id));
+            }
             if (self.selected > 0 || self.saved_results.is_some() || self.preview.is_some())
                 && self.pending_location.is_none()
                 && !self.location_missing
@@ -995,6 +995,7 @@ impl Panel {
     fn reset_position(&mut self, anchor: Option<Anchor>) {
         // Until the new query finishes, the previous rows are unsafe to copy.
         self.searching = None;
+        self.deferred_first = None;
         self.pending_location = anchor;
         self.saved_id = None;
         self.location_missing = false;
@@ -1052,6 +1053,7 @@ impl Panel {
     }
 
     fn forget_location(&mut self) {
+        self.deferred_first = None;
         self.recent_restore = None;
         self.saved_id = None;
         self.saved_results = None;
@@ -1162,7 +1164,6 @@ impl Panel {
         // scans stop at their next progress callback and never replace the list.
         let current = Arc::new(());
         let alive = Arc::downgrade(&current);
-        self.deferred_first = None;
         let waking = std::mem::take(&mut self.refresh_on_show);
         self.searching = Some(SearchTask {
             _alive: current,
@@ -1200,6 +1201,7 @@ impl Panel {
                 match result {
                     Ok((ids, matcher)) => {
                         p.matcher = matcher;
+                        let previous_head = p.deferred_first.take();
                         if let Some(Anchor { id, fraction }) = p.pending_location.take() {
                             if let Some(index) = ids.iter().position(|&v| v == id) {
                                 p.saved_id = None;
@@ -1220,29 +1222,31 @@ impl Panel {
                                 p.preview = None;
                                 p.message = "原记录已删除或不再匹配".into();
                             }
-                        } else if p.selected > 0
-                            || p.saved_results.is_some()
-                            || p.preview.is_some()
-                            || p.editing.is_some()
+                        } else if let Some(id) = p
+                            .ids
+                            .get(p.selected)
+                            .copied()
+                            .or_else(|| previous_head.map(|anchor| anchor.id))
                         {
                             let old = p.selected;
-                            let located = p
-                                .ids
-                                .get(old)
-                                .and_then(|id| ids.iter().position(|i| i == id));
+                            let follow_head = old == 0
+                                && p.saved_results.is_none()
+                                && p.preview.is_none()
+                                && p.editing.is_none();
+                            let located = ids.iter().position(|&i| i == id);
                             if located.is_none() && p.preview.is_some() {
                                 p.preview = None;
                                 p.location_missing = true;
                                 p.message = "预览记录已删除或不再匹配，请重新选择".into();
-                            } else if (p.saved_results.is_some() || p.editing.is_some())
-                                && located.is_none()
-                                && !p.ids.is_empty()
-                            {
+                            } else if located.is_none() && !p.location_missing {
                                 p.location_missing = true;
-                                p.message = "原记录已删除或不再匹配".into();
+                                p.message = "原记录已删除或不再匹配，请重新选择".into();
                             }
-                            p.selected =
-                                located.unwrap_or_else(|| old.min(ids.len().saturating_sub(1)));
+                            p.selected = if follow_head {
+                                0
+                            } else {
+                                located.unwrap_or_else(|| old.min(ids.len().saturating_sub(1)))
+                            };
                             let shift = (p.selected as f64 - old as f64) * p.step;
                             p.offset = (p.offset + shift).max(0.);
                             p.target = (p.target + shift).max(0.);

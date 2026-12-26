@@ -103,6 +103,19 @@ async def exercise(bus, watcher, app, path):
     assert not hidden()
     keys("Escape")
     await wait_for(hidden)
+    # A vanished first row must not be confused with a newer insertion.
+    await wake("Home")
+    keys("Escape")
+    await wait_for(hidden)
+    reset_clipboard()
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM clips WHERE body='another'")
+    await wake("Return")
+    expect("sentinel")
+    assert not hidden()
+    keys("Escape")
+    await wait_for(hidden)
+    print("Deleted head cancelled queued Enter on wake")
     # Suspended version polling must not suppress deadline cleanup.
     with sqlite3.connect(path) as db:
         db.execute("UPDATE clips SET share_until=unixepoch()+1 WHERE id=1")

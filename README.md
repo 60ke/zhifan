@@ -67,7 +67,7 @@ cargo run --locked
 
 通过托盘收起面板后，已启用的剪贴板记录继续写入数据库。隐藏面板会释放缩略图和大图预览，取消未完成的列表查询，等到下次打开再合并刷新。独立的历史窗口仍可正常使用。所有面板都已收进托盘时，知返暂停定时查询数据库版本。限时记录和 MCP 共享到期仍会正常处理。
 
-唤醒时，知返会先检查其他进程是否修改了数据库。此前停在最新一条时，唤醒后显示最新内容。浏览较早的记录时，知返会按编号找回原来的选择。刷新期间可以直接按方向键再按回车或 Ctrl+C，知返会从恢复的位置移动并复制。Alt+数字按刷新后的可见卡片编号执行。若原记录已删除或不再匹配，知返会提示重新选择，保留剪贴板原内容。按下复制快捷键后等待列表刷新超过 500 毫秒或窗口失焦，会取消待执行的复制。
+唤醒时，知返会先检查其他进程是否修改了数据库。此前停在最新一条且该记录仍在结果中时，唤醒后会跟随新到的内容。若首条记录已经移出结果，唤醒时按下的回车也不会复制替代项。浏览较早的记录时，知返会按编号找回原来的选择。刷新期间可以直接按方向键再按回车或 Ctrl+C，知返会从恢复的位置移动并复制。Alt+数字按刷新后的可见卡片编号执行。若原记录已删除或不再匹配，知返会提示重新选择，保留剪贴板原内容。按下复制快捷键后等待列表刷新超过 500 毫秒或窗口失焦，会取消待执行的复制。
 
 [快速唤醒测试](tests/wake.py)在隔离的 X11 桌面预置 10 万条记录。面板隐藏后，用另一个 SQLite 连接写入数据并立即按 Ctrl+Alt+V，获得焦点就发送按键。每轮预先改写测试剪贴板，分别验证直接回车、方向键再回车、恢复原位置，以及原记录已删除时没有误复制。输出时间只测到获得焦点，不含绘制和复制。最后检查面板保持隐藏时，临时共享授权能否按时清除。
 
@@ -219,7 +219,7 @@ cargo run --locked
 
 ### 滚动与快捷复制
 
-原记录已删除或不再匹配时，滚轮只浏览列表，回车和 Ctrl+C 不会复制相邻记录。可用方向键或定位条重新选择。
+在快捷面板或历史列表中，另一窗口删除当前记录、改动标签使其不再匹配，或限时共享到期使它移出「已共享」时，刷新后会提示重新选择。此时滚轮只浏览列表，回车和 Ctrl+C 不会复制相邻记录。可用方向键或定位条重新选择。
 
 已有选中记录时，选中框跟随滚动中的画面。选中卡片的中心滑出视口后，选中框会移到最近的可见卡片。滚动途中可以用方向键、Home 或 End 接管。在滚轮动画结束前按 Ctrl+C、Enter 或 Alt+数字复制，列表会停在当前画面，快捷编号保持不变。图片校验还没完成时，继续滚动到其他位置会取消这次复制。收到触控板像素事件时，面板直接跟随位移。
 
@@ -420,6 +420,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wake.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/live_selection.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/focus_cycle.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
