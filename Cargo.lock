@@ -8044,6 +8044,7 @@ dependencies = [
  "x11-clipboard",
  "x11rb",
  "xkbcommon",
+ "zeroize",
  "zhifan-native",
 ]
 

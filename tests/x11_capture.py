@@ -157,6 +157,24 @@ async def test(bus, watcher, path, app):
         await asyncio.sleep(0.65)
         assert clips()[-1] == ("new public selection",), clips()
         print("Existing private selection never read after hint removal, new claim OK")
+        await choose("暂停记录")
+        reads = owner.reads
+        owner.payload = "暂停期间".encode()
+        owner.claim()
+        await asyncio.sleep(0.3)
+        assert owner.reads == reads
+        await choose("开启记录")
+        await asyncio.sleep(1.3)
+        assert owner.reads >= reads + 2 and len(clips()) == 3, clips()
+        # Some owners update text silently, without a new XFixes event.
+        owner.payload = "恢复后".encode()
+        await asyncio.sleep(1.4)
+        assert clips()[3:] == [("恢复后",)], clips()
+        owner.payload = "暂停期间".encode()
+        owner.claim()
+        await asyncio.sleep(0.6)
+        assert clips()[3:] == [("恢复后",), ("暂停期间",)], clips()
+        print("Resume ignored unchanged text, detected silent update and allowed later recopy")
         data = png()
         for mime, payload in [("UTF8_STRING", b"x"*300000), ("image/png", data)]:
             proc = await asyncio.create_subprocess_exec(
@@ -166,7 +184,7 @@ async def test(bus, watcher, path, app):
             assert proc.returncode == 0
             await asyncio.sleep(0.8)
         with sqlite3.connect(path) as db:
-            assert len(clips()) == 4, clips()
+            assert len(clips()) == 6, clips()
             assert db.execute("SELECT png FROM images ORDER BY id DESC LIMIT 1").fetchone() == (data,)
         await choose("退出知返")
         assert await asyncio.wait_for(app.wait(), 4) == 0
@@ -188,7 +206,7 @@ async def main():
         env.pop("WAYLAND_DISPLAY", None)
         app = await asyncio.create_subprocess_exec(sys.argv[1], env=env)
         try:
-            await asyncio.wait_for(test(bus, watcher, Path(tmp)/"zhifan/history.db", app), 30)
+            await asyncio.wait_for(test(bus, watcher, Path(tmp)/"zhifan/history.db", app), 40)
         finally:
             if app.returncode is None:
                 app.terminate()

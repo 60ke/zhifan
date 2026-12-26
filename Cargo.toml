@@ -41,6 +41,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 rustix = { version = "1", features = ["event", "fs"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 xkbcommon = "0.8"
+zeroize = "1"
 
 [workspace]
 members = ["crates/native"]

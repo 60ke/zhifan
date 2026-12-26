@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 use gpui::{Context, Task};
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
+    hash::{BuildHasher, RandomState},
     os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
@@ -16,6 +17,7 @@ use x11rb::{
         xproto::{Atom, AtomEnum, ConnectionExt, GetPropertyReply, Property},
     },
 };
+use zeroize::Zeroize;
 
 pub(crate) const PRIVATE_TARGETS: &[&str] = &[
     "x-kde-passwordManagerHint",
@@ -46,15 +48,11 @@ impl Watch {
                 }
             })?;
         let task = cx.spawn(async move |weak, cx| {
-            while let Ok((initial, content)) = rx.recv().await {
+            while let Ok(content) = rx.recv().await {
                 if weak
                     .update(cx, |m, cx| {
                         if m.recording == session && !m.expire_recording(cx) && m.x11.is_some() {
-                            if initial {
-                                m.last = Some(content);
-                            } else {
-                                m.capture(Some(content), cx);
-                            }
+                            m.capture(Some(content), cx);
                         }
                     })
                     .is_err()
@@ -92,15 +90,41 @@ fn subscribe(ctx: &Selection) -> Result<()> {
     Ok(())
 }
 
-fn monitor(
-    stop: UnixStream,
-    tx: async_channel::Sender<(bool, Content)>,
-    session: Session,
-) -> Result<()> {
+// Tk can change its clipboard without reclaiming ownership. Compare polls
+// against the existing selection locally, without queueing its bytes for UI.
+#[derive(Default)]
+struct Baseline {
+    key: RandomState,
+    fingerprint: Option<u64>,
+}
+
+impl Baseline {
+    fn suppress(&mut self, initial: bool, content: &mut Content) -> bool {
+        if !initial && self.fingerprint.is_none() {
+            return false;
+        }
+        let fingerprint = match content {
+            Content::Text(text) => self.key.hash_one((0u8, text.as_bytes())),
+            Content::Png(png) => self.key.hash_one((1u8, png.bytes())),
+        };
+        if !initial && self.fingerprint != Some(fingerprint) {
+            self.fingerprint = None;
+            return false;
+        }
+        self.fingerprint = Some(fingerprint);
+        if let Content::Text(text) = content {
+            text.zeroize();
+        }
+        true
+    }
+}
+
+fn monitor(stop: UnixStream, tx: async_channel::Sender<Content>, session: Session) -> Result<()> {
     let listener = Selection::new(None)?;
     let events = subscribe(&listener).is_ok();
     let mut reader = Reader::new(&listener, &stop)?;
     let mut initial = true;
+    let mut baseline = Baseline::default();
     let mut png_owner = None;
     let mut private_owner = None;
     let mut notified = false;
@@ -136,9 +160,11 @@ fn monitor(
             }
 
             match result {
-                Ok(Sample::Value(content)) => {
+                Ok(Sample::Value(mut content)) => {
                     png_owner = matches!(content, Content::Png(_)).then_some(owner);
-                    if tx.send_blocking((initial, content)).is_err() {
+                    if !baseline.suppress(initial, &mut content)
+                        && tx.send_blocking(content).is_err()
+                    {
                         break;
                     }
                     initial = false;
@@ -393,5 +419,33 @@ impl<'a> Reader<'a> {
             return Ok(Sample::Ignore);
         }
         Ok(Sample::Value(Content::Text(text)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_text_is_cleared_and_never_forwarded() {
+        let mut baseline = Baseline::default();
+        for initial in [true, false, false] {
+            let mut old = Content::Text("暂停期间".into());
+            assert!(baseline.suppress(initial, &mut old));
+            assert!(matches!(old, Content::Text(s) if s.is_empty()));
+        }
+        for text in ["恢复之后", "暂停期间"] {
+            let mut next = Content::Text(text.into());
+            assert!(!baseline.suppress(false, &mut next));
+            assert!(matches!(next, Content::Text(s) if s == text));
+        }
+    }
+
+    #[test]
+    fn empty_start_does_not_swallow_first_copy() {
+        let mut baseline = Baseline::default();
+        let mut first = Content::Text("first".into());
+        assert!(!baseline.suppress(false, &mut first));
+        assert!(matches!(first, Content::Text(s) if s == "first"));
     }
 }
