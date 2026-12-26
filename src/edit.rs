@@ -20,6 +20,12 @@ pub struct Snapshot {
     recorded: (i64, i64),
 }
 
+impl Snapshot {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+}
+
 fn merge<'a>(field: &str, old: &str, current: &'a str, draft: &'a str) -> Result<&'a str> {
     if draft == old {
         return Ok(current);

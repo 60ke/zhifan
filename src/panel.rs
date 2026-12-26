@@ -157,6 +157,7 @@ pub struct Panel {
     // IDs stay stable when clipboard entries arrive during an async search.
     saved_results: Option<(Search, i64)>,
     pending_location: Option<i64>,
+    saved_id: Option<i64>,
     location_missing: bool,
     searching: Option<SearchTask>,
     selected: usize,
@@ -343,6 +344,7 @@ impl Panel {
             matcher: Default::default(),
             saved_results: view.saved_results,
             pending_location: view.anchor,
+            saved_id: None,
             location_missing: view.missing,
             searching: None,
             selected: 0,
@@ -777,7 +779,58 @@ impl Panel {
             .or_else(|| self.ids.get(self.selected).copied())
     }
 
+    fn row_index(&self, id: i64) -> Option<usize> {
+        if self.ids.get(self.selected) == Some(&id) {
+            Some(self.selected)
+        } else {
+            self.ids.iter().position(|&v| v == id)
+        }
+    }
+
+    fn reset_position(&mut self, anchor: Option<i64>) {
+        // Until the new query finishes, the previous rows are unsafe to copy.
+        self.searching = None;
+        self.pending_location = anchor;
+        self.saved_id = None;
+        self.location_missing = false;
+        self.ids.clear();
+        self.cards.clear();
+        self.following_wheel = false;
+        self.last_frame = None;
+        self.selected = 0;
+        self.offset = 0.;
+        self.target = 0.;
+    }
+
+    fn follow_save(&mut self, id: i64) {
+        if self.criteria != Search::default() {
+            // Only the fresh filtered query can tell if the write still matches.
+            self.reset_position(Some(id));
+            self.saved_id = Some(id);
+            return;
+        }
+        // In the unfiltered list the committed row is immediately actionable.
+        // Keep the viewport on in-place edits, even before SQLite refreshes.
+        self.searching = None;
+        self.pending_location = None;
+        self.saved_id = None;
+        self.cards.remove(&id);
+        let index = self.row_index(id).unwrap_or_else(|| {
+            self.ids.insert(0, id);
+            0
+        });
+        self.jump(index);
+        self.offset = self.target;
+        self.last_frame = None;
+    }
+
+    fn saved_outside_filter(&self) -> Option<i64> {
+        self.saved_id
+            .filter(|_| self.location_missing && self.criteria != Search::default())
+    }
+
     fn forget_location(&mut self) {
+        self.saved_id = None;
         self.saved_results = None;
         self.pending_location = None;
         self.location_missing = false;
@@ -785,7 +838,10 @@ impl Panel {
 
     fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
         let (criteria, id) = match action {
-            Locate(id) if self.criteria != Search::default() && self.ids.contains(&id) => {
+            Locate(id)
+                if self.criteria != Search::default()
+                    && (self.ids.contains(&id) || self.saved_outside_filter() == Some(id)) =>
+            {
                 self.saved_results = Some((self.criteria.clone(), id));
                 (Search::default(), id)
             }
@@ -809,22 +865,14 @@ impl Panel {
     fn restore_view(&mut self, view: HistoryView, w: &mut Window, cx: &mut Context<Self>) {
         self.seek.clear();
         self.preview = None;
-        self.following_wheel = false;
-        self.last_frame = None;
+        self.reset_position(view.anchor);
         self.focus.focus(w);
         self.search = Self::search_field(view.criteria.text, w, cx);
         self.starred = view.criteria.favorites;
         self.filter = view.criteria.filter;
         self.saved_results = view.saved_results;
-        self.pending_location = view.anchor;
         self.location_missing = view.missing;
         self.message.clear();
-        self.selected = 0;
-        self.offset = 0.;
-        self.target = 0.;
-        // Even with the same query, never let Enter copy the previous selection.
-        self.ids.clear();
-        self.cards.clear();
         self.refresh(w, cx);
     }
 
@@ -833,6 +881,9 @@ impl Panel {
     }
 
     fn start_search(&mut self, w: &Window, cx: &mut Context<Self>, from_input: bool) {
+        if self.pending_location.is_none() && !self.location_missing {
+            self.saved_id = None;
+        }
         if self.hidden {
             self.defer_refresh();
             return;
@@ -889,6 +940,7 @@ impl Panel {
                         p.matcher = matcher;
                         if let Some(id) = p.pending_location.take() {
                             if let Some(index) = ids.iter().position(|&v| v == id) {
+                                p.saved_id = None;
                                 p.selected = index;
                                 let center = (index as f64 + 0.5) * p.step - p.span / 2.;
                                 p.target =
@@ -900,7 +952,10 @@ impl Panel {
                                 p.preview = None;
                                 p.message = "原记录已删除或不再匹配".into();
                             }
-                        } else if p.selected > 0 || p.saved_results.is_some() || p.preview.is_some()
+                        } else if p.selected > 0
+                            || p.saved_results.is_some()
+                            || p.preview.is_some()
+                            || p.editing.is_some()
                         {
                             let old = p.selected;
                             let located = p
@@ -911,12 +966,12 @@ impl Panel {
                                 p.preview = None;
                                 p.location_missing = true;
                                 p.message = "预览记录已删除或不再匹配，请重新选择".into();
-                            } else if p.saved_results.is_some()
+                            } else if (p.saved_results.is_some() || p.editing.is_some())
                                 && located.is_none()
                                 && !p.ids.is_empty()
                             {
                                 p.location_missing = true;
-                                p.message = "原记录已删除".into();
+                                p.message = "原记录已删除或不再匹配".into();
                             }
                             p.selected =
                                 located.unwrap_or_else(|| old.min(ids.len().saturating_sub(1)));
@@ -1120,12 +1175,14 @@ impl Panel {
                 editor.prompt = None;
                 let body = editor.body.read(cx).value();
                 let tags = editor.tags.read(cx).value();
-                if new {
-                    db.copy_edit(&editor.original, &body, &tags)?;
+                let id = if new {
+                    db.copy_edit(&editor.original, &body, &tags)?
                 } else {
                     db.commit_edit(&editor.original, &body, &tags)?;
-                }
+                    editor.original.id()
+                };
                 self.editing = None;
+                self.follow_save(id);
                 self.message = if new {
                     "已另存为新记录"
                 } else {
@@ -1167,11 +1224,9 @@ impl Panel {
             SaveClipboard => {
                 let content =
                     read(cx).ok_or_else(|| anyhow::anyhow!("请先复制文本或完整的静态 PNG"))?;
-                content.save(db)?;
+                let id = content.save(db)?;
+                self.follow_save(id);
                 self.message = "已存到本地".into();
-                self.selected = 0;
-                self.target = 0.;
-                self.offset = 0.;
                 model.update(cx, |m, _| {
                     if m.recording.active() {
                         m.last = Some(content);
@@ -1232,14 +1287,9 @@ impl Panel {
             }
             Preview(id) => {
                 // A mouse click can open a different row from the keyboard selection.
-                let index = if self.ids.get(self.selected) == Some(&id) {
-                    self.selected
-                } else {
-                    self.ids
-                        .iter()
-                        .position(|&v| v == id)
-                        .ok_or_else(|| anyhow::anyhow!("记录已不在当前列表"))?
-                };
+                let index = self
+                    .row_index(id)
+                    .ok_or_else(|| anyhow::anyhow!("记录已不在当前列表"))?;
                 let reader = reader::Reader::new(db.body(id)?, &self.matcher);
                 let image = db.is_image(id)?;
                 self.jump(index);
@@ -1434,6 +1484,9 @@ impl Panel {
                     return;
                 }
             };
+            if let Some(index) = self.row_index(original.id()) {
+                self.jump(index);
+            }
             let protected = matches!(a, Recover);
             // Separate entities keep undo/redo local to this draft.
             let body = cx.new(|cx| {
@@ -1758,7 +1811,7 @@ impl Render for Panel {
                     && e.keystroke.modifiers == Modifiers::default()
                     && p.selection.mode == Mode::Off
                     && p.criteria != Search::default()
-                    && let Some(id) = p.active_clip()
+                    && let Some(id) = p.active_clip().or_else(|| p.saved_outside_filter())
                 {
                     p.trigger(Locate(id), w, cx);
                     return;
@@ -2591,13 +2644,21 @@ impl Render for Panel {
             ))
             .child(control("设置", Settings))
             .child(control(if self.tray_ready { "收起" } else { "×" }, Close));
+        let status = || {
+            if let Some(id) = self.saved_outside_filter() {
+                control("查看已保存 · L", Locate(id))
+                    .text_color(rgb(accent))
+                    .bg(rgb(card))
+            } else if compact {
+                div().flex_1().min_w_0().truncate().child(msg.clone())
+            } else {
+                div().text_color(rgb(accent)).child(msg.clone())
+            }
+        };
         let top = line()
             .justify_between()
             .when(!narrow, |s| s.child(img(m.icon.clone()).size(px(28.))))
-            .when(!compact, |s| {
-                s.child(ruler)
-                    .child(div().text_color(rgb(accent)).child(msg.clone()))
-            })
+            .when(!compact, |s| s.child(ruler).child(status()))
             .child(search)
             .when(!compact, |s| s.child(tabs()))
             .child(actions);
@@ -2627,13 +2688,17 @@ impl Render for Panel {
                         ))
                     })
                     .when(
-                        self.seek.number.is_none() && msg.is_empty() && track_width >= 64.,
+                        self.seek.number.is_none()
+                            && msg.is_empty()
+                            && self.saved_outside_filter().is_none()
+                            && track_width >= 64.,
                         |s| s.child(self.track(track_width, accent, muted, cx)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(msg.clone()))
-                    .when(self.seek.number.is_none(), |s| {
-                        s.child(counter().text_size(px(12.)))
-                    }),
+                    .child(status())
+                    .when(
+                        self.seek.number.is_none() && self.saved_outside_filter().is_none(),
+                        |s| s.child(counter().text_size(px(12.))),
+                    ),
             )
         }
         if self.selection.mode == Mode::Picking {
