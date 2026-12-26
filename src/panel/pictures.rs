@@ -87,18 +87,24 @@ pub(super) struct Photo {
 }
 
 impl Photo {
-    fn new(mut pixels: image::RgbaImage, original: CheckedPng) -> Self {
+    fn build(
+        mut pixels: image::RgbaImage,
+        original: CheckedPng,
+        keep: impl Fn() -> bool,
+    ) -> Result<Self> {
         // Split at native resolution to stay below GPU texture limits on
         // long screenshots. Small images and thumbnails need no extra copy.
         const SIDE: u32 = 2048;
         let (width, height) = pixels.dimensions();
         let mut tiles = Vec::new();
         let tile = |data| Arc::new(RenderImage::new([Frame::new(data)]));
+        anyhow::ensure!(keep(), "图片请求已取消");
         if width <= SIDE && height <= SIDE {
             tiles.push((0, 0, tile(pixels)));
         } else {
             for y in (0..height).step_by(SIDE as usize) {
                 for x in (0..width).step_by(SIDE as usize) {
+                    anyhow::ensure!(keep(), "图片请求已取消");
                     let part = image::imageops::crop(
                         &mut pixels,
                         x,
@@ -111,12 +117,12 @@ impl Photo {
                 }
             }
         }
-        Self {
+        Ok(Self {
             original: Arc::new(original),
             width,
             height,
             tiles,
-        }
+        })
     }
 }
 
@@ -260,19 +266,19 @@ impl Pictures {
         });
         let path = path.to_owned();
         let origin = origin.to_owned();
+        // Schedule decoding now so it can overlap the rest of this frame.
+        // Only publishing the result needs to wait for the UI executor.
+        let worker = cx.background_executor().spawn(async move {
+            let keep = || !cancelled.load(Ordering::Relaxed);
+            anyhow::ensure!(keep(), "图片请求已取消");
+            let history = zhifan::History::reader(&path)?;
+            let bytes = history.card_png(id, &origin)?;
+            drop(history);
+            let (original, pixels) = decode_while(bytes, edge, keep)?;
+            Photo::build(pixels, original, keep)
+        });
         cx.spawn_in(w, async move |weak, cx| {
-            let image = cx
-                .background_spawn(async move {
-                    let keep = || !cancelled.load(Ordering::Relaxed);
-                    anyhow::ensure!(keep(), "图片请求已取消");
-                    let history = zhifan::History::reader(&path)?;
-                    let bytes = history.card_png(id, &origin)?;
-                    drop(history);
-                    let (original, pixels) = decode_while(bytes, edge, keep)?;
-                    anyhow::ensure!(keep(), "图片请求已取消");
-                    Ok::<_, anyhow::Error>(Photo::new(pixels, original))
-                })
-                .await;
+            let image = worker.await;
             let _ = weak.update_in(cx, |p, w, cx| {
                 let Some(job) = p.images.loading.take() else {
                     return;
@@ -323,11 +329,20 @@ fn decode_while(
     keep: impl Fn() -> bool,
 ) -> Result<(CheckedPng, image::RgbaImage)> {
     let (original, mut pixels) = CheckedPng::decode_sized_while(bytes, edge, &keep)?;
-    anyhow::ensure!(keep(), "图片请求已取消");
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
+    convert_bgra(&mut pixels, keep)?;
     Ok((original, pixels))
+}
+
+fn convert_bgra(pixels: &mut image::RgbaImage, keep: impl Fn() -> bool) -> Result<()> {
+    // Yield the decoder promptly even if the user leaves a full-size preview
+    // after PNG validation, while its pixels are being prepared for GPUI.
+    for block in pixels.as_chunks_mut::<4>().0.chunks_mut(65536) {
+        anyhow::ensure!(keep(), "图片请求已取消");
+        for pixel in block {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(())
 }
 
 pub(super) struct Repaired(pub i64);
@@ -549,13 +564,31 @@ mod tests {
     }
 
     #[test]
+    fn conversion_stops_before_processing_the_next_block() {
+        let mut pixels = image::RgbaImage::from_pixel(512, 512, image::Rgba([1, 2, 3, 4]));
+        let first = std::cell::Cell::new(true);
+        assert!(convert_bgra(&mut pixels, || first.replace(false)).is_err());
+        assert_eq!(pixels[(0, 0)].0, [3, 2, 1, 4]);
+        assert_eq!(pixels[(511, 511)].0, [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn tiled_pixels_match_across_edges() {
         let pixels = image::RgbaImage::from_fn(3, 4097, |x, y| {
             image::Rgba([x as u8, y as u8, (y >> 8) as u8, 255])
         });
         let mut buf = std::io::Cursor::new(Vec::new());
         pixels.write_to(&mut buf, image::ImageFormat::Png).unwrap();
-        let photo = Photo::new(pixels.clone(), CheckedPng::new(buf.into_inner()).unwrap());
+        let original = CheckedPng::new(buf.get_ref().clone()).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let cancelled = Photo::build(pixels.clone(), original, || {
+            checks.set(checks.get() + 1);
+            checks.get() <= 2
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(checks.get(), 3);
+        let original = CheckedPng::new(buf.into_inner()).unwrap();
+        let photo = Photo::build(pixels.clone(), original, || true).unwrap();
         assert_eq!(photo.tiles.len(), 3);
         let mut bytes = Vec::new();
         for (i, (x, y, tile)) in photo.tiles.iter().enumerate() {
