@@ -9,11 +9,21 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+pub const SHORTCUTS: [&str; 3] = ["Ctrl+Alt+V", "Ctrl+Alt+B", "Ctrl+Alt+Z"];
+
+#[derive(Clone, Copy)]
+struct Shortcut {
+    key: Keycode,
+    ctrl: Keycode,
+    v: Keycode,
+}
+
 pub struct Desktop {
     conn: Arc<RustConnection>,
     panel: Window,
     root: Window,
-    shortcut: Option<(Keycode, Keycode)>,
+    shortcut: Option<Shortcut>,
+    pub binding: &'static str,
     target: Option<Window>,
     toggle_return: Option<Window>,
 }
@@ -69,9 +79,8 @@ impl Desktop {
         Ok(())
     }
 
-    fn grab_shortcut(&self) -> Result<(Keycode, Keycode)> {
+    fn register(&mut self, binding: &'static str, save: impl FnOnce() -> Result<()>) -> Result<()> {
         let conn = &*self.conn;
-        let panel = self.panel;
         let root = self.root;
         let min = conn.setup().min_keycode;
         let keys = conn
@@ -87,28 +96,62 @@ impl Desktop {
         };
         let v = lookup(0x76)?;
         let ctrl = lookup(0xffe3)?;
-        for lock in [
-            ModMask::default(),
-            ModMask::LOCK,
-            ModMask::M2,
-            ModMask::LOCK | ModMask::M2,
-        ] {
-            conn.grab_key(
-                false,
-                root,
-                ModMask::CONTROL | ModMask::M1 | lock,
-                v,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            )?
-            .check()?;
+        let key = lookup(match binding {
+            "Ctrl+Alt+B" => 0x62,
+            "Ctrl+Alt+Z" => 0x7a,
+            "Ctrl+Alt+V" => 0x76,
+            _ => anyhow::bail!("不支持的快捷键"),
+        })?;
+        if self.accepts(key) {
+            save()?;
+            self.binding = binding;
+            return Ok(());
         }
-        conn.change_window_attributes(
-            panel,
-            &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
-        )?
-        .check()?;
-        Ok((ctrl, v))
+        // Keep the previous grab until all lock variants and persistence succeed.
+        let release = |code| {
+            if let Ok(cookie) = conn.ungrab_key(code, root, ModMask::ANY) {
+                let _ = cookie.check();
+            }
+        };
+        let result = (|| -> Result<()> {
+            for lock in [
+                ModMask::default(),
+                ModMask::LOCK,
+                ModMask::M2,
+                ModMask::LOCK | ModMask::M2,
+            ] {
+                conn.grab_key(
+                    false,
+                    root,
+                    ModMask::CONTROL | ModMask::M1 | lock,
+                    key,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )?
+                .check()
+                .map_err(|_| anyhow::anyhow!("{binding} 注册失败，请检查快捷键占用"))?;
+            }
+            save()
+        })();
+        if let Err(e) = result {
+            release(key);
+            return Err(e);
+        }
+        if let Some(old) = self.shortcut {
+            release(old.key);
+        }
+        self.shortcut = Some(Shortcut { key, ctrl, v });
+        self.binding = binding;
+        self.cancel();
+        Ok(())
+    }
+
+    pub fn set_shortcut(&mut self, binding: &'static str, db: &zhifan::History) -> Result<()> {
+        self.register(binding, || db.set("x11_shortcut", binding))
+    }
+
+    pub fn accepts(&self, key: Keycode) -> bool {
+        self.shortcut.is_some_and(|active| active.key == key)
     }
 
     pub fn shortcut_ready(&self) -> bool {
@@ -117,6 +160,7 @@ impl Desktop {
 
     pub fn install(
         history: bool,
+        saved: Option<String>,
         w: &mut gpui::Window,
         cx: &mut gpui::Context<super::panel::Panel>,
     ) -> Option<Self> {
@@ -140,7 +184,19 @@ impl Desktop {
         if history {
             return None;
         }
+        conn.change_window_attributes(
+            window,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+        )
+        .ok()?
+        .check()
+        .ok()?;
+        let binding = SHORTCUTS
+            .into_iter()
+            .find(|key| Some(*key) == saved.as_deref())
+            .unwrap_or(SHORTCUTS[0]);
         let mut desktop = Self {
+            binding,
             conn: Arc::new(conn),
             panel: window,
             root,
@@ -148,32 +204,8 @@ impl Desktop {
             target: None,
             toggle_return: None,
         };
-        desktop.retry_shortcut(w, cx);
-        Some(desktop)
-    }
-
-    pub fn retry_shortcut(
-        &mut self,
-        w: &mut gpui::Window,
-        cx: &mut gpui::Context<super::panel::Panel>,
-    ) {
-        if self.shortcut_ready() {
-            return;
-        }
-        let (ctrl, key) = match self.grab_shortcut() {
-            Ok(keys) => keys,
-            Err(e) => {
-                // This dedicated connection owns only our four lock variants.
-                // Release partial grabs without touching the other client's keys.
-                if let Ok(cookie) = self.conn.ungrab_key(0, self.root, ModMask::ANY) {
-                    let _ = cookie.check();
-                }
-                eprintln!("Ctrl+Alt+V 注册失败: {e}");
-                return;
-            }
-        };
-        self.shortcut = Some((ctrl, key));
-        let conn = self.conn.clone();
+        desktop.retry_shortcut();
+        let conn = desktop.conn.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             while let Ok(event) = conn.wait_for_event() {
@@ -181,19 +213,18 @@ impl Desktop {
                     break;
                 }
                 if let Event::KeyPress(e) = event
-                    && e.detail == key
                     && let Ok(cookie) = conn.get_input_focus()
                     && let Ok(reply) = cookie.reply()
-                    && tx.send_blocking(reply.focus).is_err()
+                    && tx.send_blocking((e.detail, reply.focus)).is_err()
                 {
                     break;
                 }
             }
         });
         cx.spawn_in(w, async move |weak, cx| {
-            while let Ok(target) = rx.recv().await {
+            while let Ok((key, target)) = rx.recv().await {
                 if weak
-                    .update_in(cx, |panel, w, cx| panel.summon(target, w, cx))
+                    .update_in(cx, |panel, w, cx| panel.summon(key, target, w, cx))
                     .is_err()
                 {
                     break;
@@ -201,6 +232,15 @@ impl Desktop {
             }
         })
         .detach();
+        Some(desktop)
+    }
+
+    pub fn retry_shortcut(&mut self) {
+        if !self.shortcut_ready()
+            && let Err(e) = self.register(self.binding, || Ok(()))
+        {
+            eprintln!("{e}");
+        }
     }
 
     pub fn reposition(&self, dock: &crate::dock::Dock, scale: f32) -> Result<()> {
@@ -330,7 +370,7 @@ impl Desktop {
         if !paste {
             return Ok(());
         }
-        let (ctrl, v) = self
+        let Shortcut { ctrl, v, .. } = self
             .shortcut
             .ok_or_else(|| anyhow::anyhow!("快捷键不可用"))?;
         xtest::get_version(&**c, 2, 2)?.reply()?;

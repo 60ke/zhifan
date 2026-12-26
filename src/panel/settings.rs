@@ -231,20 +231,26 @@ fn miniature(theme: usize, dock: &dock::Dock) -> Div {
 
 impl Panel {
     #[cfg(target_os = "linux")]
-    fn x11_shortcut(&self, cx: &App) -> Option<bool> {
+    fn x11_shortcut(&self, cx: &App) -> Option<(&'static str, bool)> {
         if self.history {
             let panel = self.model.read(cx).windows[0].as_ref()?.1.upgrade()?;
-            panel.read(cx).desktop.as_ref().map(|d| d.shortcut_ready())
+            panel
+                .read(cx)
+                .desktop
+                .as_ref()
+                .map(|d| (d.binding, d.shortcut_ready()))
         } else {
-            self.desktop.as_ref().map(|d| d.shortcut_ready())
+            self.desktop
+                .as_ref()
+                .map(|d| (d.binding, d.shortcut_ready()))
         }
     }
 
     fn paste_option(&self, cx: &App) -> Option<(&'static str, &'static str)> {
         #[cfg(target_os = "linux")]
         {
-            if self.x11_shortcut(cx) == Some(true) {
-                return Some(("paste", "Ctrl+Alt+V"));
+            if let Some((binding, true)) = self.x11_shortcut(cx) {
+                return Some(("paste", binding));
             }
             if sway::available() {
                 return Some(("sway_paste", "Sway · zhifan --summon"));
@@ -537,6 +543,20 @@ impl Panel {
                 .child(help(&notice))
                 .child(options("重复内容","repeat",&[("new","新增记录"),("recent","移到最前")]))
                 .when(recent,|s|s.child(help("检查最近 100 条，更新时间并重新计算保留天数。已共享文本会显示新时间，共享截止时间不变。")));
+            #[cfg(target_os = "linux")]
+            if let Some((binding, ready)) = self.x11_shortcut(cx) {
+                area = area.child(
+                    row().child(label("唤醒键")).children(
+                        crate::desktop::SHORTCUTS
+                            .map(|key| selected(key, Set("x11_shortcut", key), key == binding)),
+                    ),
+                );
+                if !ready {
+                    return area.child(help(&format!(
+                        "{binding} 注册失败。请改选其他组合，或解除占用后点原组合重试。"
+                    )));
+                }
+            }
             if let Some((key, shortcut)) = self.paste_option(cx) {
                 area = area
                     .child(options(
@@ -548,10 +568,6 @@ impl Panel {
                         "{shortcut} 唤醒快捷面板后生效。无法确认目标窗口时请手动粘贴。"
                     )));
             } else {
-                #[cfg(target_os = "linux")]
-                if self.x11_shortcut(cx) == Some(false) {
-                    return area.child(help("Ctrl+Alt+V 注册失败。请检查快捷键占用，再从托盘或应用菜单打开快捷面板重试。"));
-                }
                 area = area.child(help("当前没有可用的全局快捷键，选择内容后请手动粘贴。"))
             }
             area

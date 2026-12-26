@@ -43,7 +43,7 @@ def check(path):
         print("Keyboard settings, compact tabs and explicit confirmation OK")
         focus(history)
         click(history, 1138, 24)
-        click(history, 668, 557)
+        click(history, 668, 598)
         click(history, 445, 464)
         assert rows() == [(1, 0), (2, 0), (3, 0)]
         key("Escape")

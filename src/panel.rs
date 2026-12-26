@@ -465,7 +465,12 @@ impl Panel {
             #[cfg(target_os = "linux")]
             sway_target: None,
             #[cfg(target_os = "linux")]
-            desktop: crate::desktop::Desktop::install(history, w, cx),
+            desktop: crate::desktop::Desktop::install(
+                history,
+                model.read(cx).db.setting("x11_shortcut"),
+                w,
+                cx,
+            ),
             #[cfg(target_os = "linux")]
             _tray: (!history).then(|| crate::tray::install(&model, w, cx)),
             tray_ready: false,
@@ -765,7 +770,7 @@ impl Panel {
         #[cfg(target_os = "linux")]
         if let Some(d) = &mut self.desktop {
             d.cancel();
-            d.retry_shortcut(w, cx);
+            d.retry_shortcut();
             let _ = d.reposition(&dock::Dock::load(&self.model.read(cx).db), w.scale_factor());
             if d.show(w).is_ok() {
                 return;
@@ -810,8 +815,12 @@ impl Panel {
         cx.notify();
     }
     #[cfg(target_os = "linux")]
-    pub fn summon(&mut self, target: u32, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn summon(&mut self, key: u8, target: u32, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.desktop {
+            // Ignore an event queued just before a successful shortcut change.
+            if !d.accepts(key) {
+                return;
+            }
             let dock = dock::Dock::load(&self.model.read(cx).db);
             if d.reposition(&dock, w.scale_factor()).is_ok() {
                 self.side = dock.side();
@@ -1631,6 +1640,27 @@ impl Panel {
                 return Ok(());
             }
             Mcp(on) => db.set("mcp", if on { "on" } else { "off" })?,
+            #[cfg(target_os = "linux")]
+            Set("x11_shortcut", value) => {
+                let change = |panel: &mut Panel, cx: &mut Context<Panel>| -> anyhow::Result<()> {
+                    let desktop = panel
+                        .desktop
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("快捷面板不可用"))?;
+                    desktop.set_shortcut(value, &panel.model.read(cx).db)?;
+                    cx.notify();
+                    Ok(())
+                };
+                if self.history {
+                    let panel = model.read(cx).windows[0]
+                        .as_ref()
+                        .and_then(|(_, weak)| weak.upgrade())
+                        .ok_or_else(|| anyhow::anyhow!("请先打开快捷面板"))?;
+                    panel.update(cx, change)?;
+                } else {
+                    change(self, cx)?;
+                }
+            }
             Set(key, value) => {
                 db.set(key, value)?;
                 if key == "theme" {
@@ -2617,7 +2647,7 @@ impl Render for Panel {
         let msg: &str = if self.images.list_copy.is_some() {
             "正在校验图片…"
         } else if self.message.is_empty() && unavailable && m.status.is_empty() {
-            "Ctrl+Alt+V 不可用"
+            "唤醒键不可用 · 请查看设置"
         } else if self.message.is_empty() {
             &m.status
         } else {

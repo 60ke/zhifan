@@ -12,6 +12,8 @@ from Xlib.ext import xtest
 
 if sys.platform != "linux" or os.environ.get("ZHIFAN_TEST_DISPLAY") != os.environ["DISPLAY"]:
     sys.exit("Set ZHIFAN_TEST_DISPLAY to your isolated Xvfb DISPLAY")
+binding = sys.argv[2] if len(sys.argv) > 2 else "v"
+assert binding in ("v", "b", "z")
 d = display.Display()
 root = tk.Tk()
 entry = tk.Entry(root)
@@ -41,7 +43,7 @@ def focus():
 
 
 def summon():
-    keys("Control_L", "Alt_L", "v")
+    keys("Control_L", "Alt_L", binding)
     assert focus() == panel.id, (focus(), panel.id)
 
 
@@ -57,6 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
         CREATE TABLE clips(id INTEGER PRIMARY KEY,body,tags,favorite,shared,created);
         INSERT INTO clips VALUES(1,'Zhifan 知返','',0,0,unixepoch());
         """)
+        if binding != "v":
+            db.execute("INSERT INTO settings VALUES('x11_shortcut', ?)", (f"Ctrl+Alt+{binding.upper()}",))
     app = subprocess.Popen([sys.argv[1]], env=env)
     try:
         pump(1.5)
