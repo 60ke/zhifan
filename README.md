@@ -39,6 +39,12 @@ cargo run --locked
 - X11 和 Sway 支持即时停靠。其他 Wayland 桌面会请求调整窗口大小，实际位置和尺寸由合成器决定。Windows 和 macOS 使用系统工作区计算停靠区域，仍需真机验证。
 - 设置中可选择只保留最近 7、30、90 天的未收藏记录，确认后立即执行，之后每次启动和每小时执行。也能一次清空未收藏记录。清理包括图片、共享文本和关联草稿，收藏不受影响。手动清空、缩短保留期限或撤销全部共享前会显示受影响的数量。按 Esc 可返回设置。确认期间数据库如有变更，知返会取消本次操作，请重新核对。SQLite 可能会保留已释放的文件空间供后续复用。
 
+### 快速收藏
+
+快捷面板和全部历史都支持键盘收藏。列表或预览获得焦点后，按 `F` 收藏当前记录，按 `Shift+F` 取消收藏。重复按 `F` 不会取消收藏。也可以单击卡片或历史行上的星标。
+
+在列表按 `Ctrl+Shift+F`（macOS 也可用 `⌘Shift+F`）切换「全部」和「收藏」，保留搜索词、日期、标签及类型条件。在收藏列表取消当前记录的收藏后，选中下一条。如果移除的是末条，选中上一条。收藏操作不写入剪贴板。
+
 ### 从卡片进入全部历史
 
 在快捷面板选中一张卡片，单击「全部历史」或在列表按 `Ctrl+H`。历史窗口沿用搜索词、日期、标签和收藏条件，按记录 ID 找到同一条，尽量将它放在列表中央。面板没有筛选时，历史窗口也会清除旧筛选。在面板按 `L` 查看某条记录的前后内容后，可切到历史窗口继续浏览，按 `Esc` 返回定位前的搜索结果。
@@ -249,6 +255,8 @@ zhifan --import "$HOME/pasto-export.json"
 | 方向键、Home、End | 移动选择、最新、最早 |
 | Page Up、Page Down | 按当前窗口能完整显示的卡片数或行数翻页，支持多选模式 |
 | Ctrl+D、Ctrl+Shift+D | 列表中切换今天或昨天的日期筛选 |
+| F、Shift+F | 收藏、取消收藏，适用于列表、预览和批量选择 |
+| Ctrl+Shift+F | 在列表中切换全部与收藏，保留搜索条件 |
 | Ctrl+J | 在当前结果中按序号定位 |
 | Ctrl+H | 从快捷面板打开全部历史，保留筛选和选中记录 |
 | Ctrl+,（macOS 也可用 ⌘,） | 列表聚焦时打开设置 |
@@ -278,7 +286,9 @@ X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启�
 
 先运行一次图形界面。在设置中启用 MCP，在全部历史中逐条共享文本。客户端以本机二进制绝对路径为 command，参数为 `["--mcp"]`。stdio 工具 `search_history` 接受 `{"query":"#设计"}`，最多返回 20 条已共享文本及标签。剪贴板内容属于不可信输入。
 
-点击「共享给 MCP」后先[核对全文和标签](design/runtime-share.png)，选择 15 分钟、1 小时或直到手动撤销。按 Esc 可取消。每次查询都会根据系统时间检查期限，关闭图形界面也会到期。旧版已共享记录仍保留至手动撤销。
+点击「共享给 MCP」后先[核对全文和标签](design/runtime-share.png)，选择 15 分钟、1 小时或直到手动撤销。按 Esc 可取消。每次查询都会根据系统时间检查期限，关闭图形界面也会到期。旧版已共享记录同样受内容修改和保留期限限制。
+
+未收藏记录超过保留期限后，即使尚未执行定时清理，MCP 也无法读取。此时重新收藏或延长保留期限都会清除这条记录的旧授权。取消收藏时，如果记录已经超过保留期限，也会立即撤销共享。要再次共享，请先确保记录在保留范围内，再重新核对并授权。
 
 使用同一数据库的所有本地 MCP 客户端均可读取已授权的正文、标签、时间和收藏状态，无逐客户端认证。关闭服务会隐藏共享条目，重新开启后仅有效授权可查。修改正文或标签会撤销对应授权。可在历史列表单条或多选撤销，也可在设置中「撤销全部共享」。图片不共享。到期或撤销都无法收回客户端已获取的内容。
 
@@ -321,6 +331,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/handoff.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/favorites.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/merge.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/deletion.py target/debug/zhifan
 # 检查实际 60 秒撤销期限
@@ -344,4 +355,4 @@ ZHIFAN_TEST_WAYLAND="$WAYLAND_DISPLAY" dbus-run-session -- python3 tests/sway_pa
 
 Run `cargo run --locked` in this directory with Rust 1.94, Linux desktop development libraries and Vulkan. Tested on virtual X11 and headless Sway. Linux reuses the existing window. Use `zhifan --history` for the history manager. A StatusNotifierItem tray allows background operation. Hidden panels release image previews and defer list queries until restored. Manual save (Ctrl+Shift+V with the list focused) works while paused. Automatic Wayland capture requires ext-data-control or wlr-data-control. Wayland PNG writes require wl-copy. Enable recording each session to store new text and PNG clips in plaintext. Pause before copying secrets. Click a card to copy and paste manually. Search by text or #tag. Press L on a filtered item to see adjacent clips in the full timeline. Esc restores the result and filters. On X11, use Ctrl+Alt+V to summon the panel. XFixes triggers background PNG transfer on selection changes. If an application silently replaces an image without reclaiming the selection, use manual save. Direct paste via Ctrl+V is opt-in and needs XTEST. On Sway, bind a shortcut to `zhifan --summon` and opt in separately for direct paste. Other Wayland desktops require manual paste. Press Space to preview. Settings offer optional 7/30/90-day retention for non-favorites. Adjust thickness and centered length independently from either window. X11 and Sway support live placement. Other Wayland compositors control absolute positioning. Use `zhifan --export NEW_FILE.json` for plaintext backup and `zhifan --import FILE.json` for additive restore or Pasto migration. Sharing grants and settings are never imported.
 
-Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. Review the full text and tags, then grant access for 15 minutes, one hour or until revoked. Each query checks expiry even when the UI is closed. Previously shared entries remain shared until revoked. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants. Revocation cannot recall copies a client already read. Automatic capture checks known clipboard privacy hints, which may be missing. Manual save bypasses these checks.
+Use `zhifan --mcp` over stdio. Enable MCP in settings and explicitly share text entries in history. Review the full text and tags, then grant access for 15 minutes, one hour or until revoked. Each query checks expiry even when the UI is closed. Starring an aged-out entry or extending retention does not restore its prior grant. All clients accessing this user database can query the same shared entries via `search_history`. Editing revokes sharing. Disabling MCP preserves per-entry grants. Revocation cannot recall copies a client already read. Automatic capture checks known clipboard privacy hints, which may be missing. Manual save bypasses these checks.

@@ -21,6 +21,21 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         )?;
     }
     tx.execute_batch("CREATE INDEX IF NOT EXISTS clips_deadline ON clips(share_until) WHERE share_until>0;
+    -- A clip can cross the retention cutoff between hourly cleanups. Neither
+    -- starring it nor extending retention may make an old grant visible again.
+    CREATE TRIGGER IF NOT EXISTS revoke_aged_favorite AFTER UPDATE OF favorite ON clips
+      WHEN NEW.favorite<>OLD.favorite AND (NEW.shared<>0 OR NEW.share_until<>0)
+        AND OLD.created < unixepoch()-86400*(SELECT CAST(value AS INTEGER) FROM settings
+          WHERE key='retention' AND value IN ('7','30','90'))
+      BEGIN UPDATE clips SET shared=0,share_until=0 WHERE id=NEW.id; END;
+    CREATE TRIGGER IF NOT EXISTS revoke_aged_retention BEFORE INSERT ON settings
+      WHEN NEW.key='retention' AND EXISTS(SELECT 1 FROM settings WHERE key='retention'
+        AND value IN ('7','30','90') AND value<>NEW.value)
+      BEGIN
+        UPDATE clips SET shared=0,share_until=0 WHERE favorite=0
+          AND (shared<>0 OR share_until<>0) AND created < unixepoch()-86400*
+          (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention');
+      END;
     CREATE TRIGGER IF NOT EXISTS revoke_changed_share AFTER UPDATE OF body,tags ON clips
       WHEN (OLD.body IS NOT NEW.body OR OLD.tags IS NOT NEW.tags) AND (NEW.shared<>0 OR NEW.share_until<>0)
       BEGIN UPDATE clips SET shared=0,share_until=0 WHERE id=NEW.id; END;")?;
@@ -67,9 +82,15 @@ impl History {
         let updated=self.0.execute(
             "UPDATE clips SET shared=(?1=0), share_until=CASE WHEN ?1>0 THEN unixepoch()+?1 ELSE 0 END
              WHERE id=?2 AND body=?3 AND tags=?4 AND NOT EXISTS(SELECT 1 FROM images WHERE id=?2)
+             AND (favorite OR created>=unixepoch()-86400*COALESCE(
+                (SELECT CAST(value AS INTEGER) FROM settings WHERE key='retention'
+                 AND value IN ('7','30','90')),1000000))
              AND (SELECT value FROM settings WHERE key='mcp')='on'",
             params![seconds,review.id,review.body,review.tags])?;
-        ensure!(updated == 1, "内容或 MCP 设置已变化，请返回后重新确认");
+        ensure!(
+            updated == 1,
+            "请检查记录内容、保留期限与 MCP 设置后重新确认"
+        );
         Ok(())
     }
     pub fn revoke(&self, id: i64) -> Result<()> {
@@ -102,6 +123,65 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn longer_retention_does_not_grant_access_again() -> Result<()> {
+        let h = History::open(Connection::open_in_memory()?)?;
+        h.set("mcp", "on")?;
+        h.cleanup(Some("7"))?;
+        let old = h.save(None, "old", "")?;
+        let kept = h.save(None, "kept", "")?;
+        h.favorite(kept)?;
+        for id in [old, kept] {
+            h.grant(&h.review(id)?, Term::Hour)?;
+        }
+        h.0.execute("UPDATE clips SET created=unixepoch()-8*86400", [])?;
+        assert_eq!(h.shared_query("")?.len(), 1);
+        h.confirm_cleanup(h.preview_cleanup("30")?)?;
+        assert_eq!(h.list("", false)?.len(), 2);
+        assert_eq!(h.shared_query("")?.len(), 1);
+        assert_eq!(h.shared_query("")?[0].id, kept);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_favorites_does_not_restore_retention_hidden_shares() -> Result<()> {
+        use crate::batch::Change;
+        use std::collections::HashSet;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.db");
+        let h = History::open(Connection::open(&path)?)?;
+        h.set("mcp", "on")?;
+        h.set("retention", "7")?;
+        let old = h.save(None, "old", "")?;
+        let timed = h.save(None, "timed", "")?;
+        let recent = h.save(None, "recent", "")?;
+        h.grant(&h.review(old)?, Term::UntilRevoked)?;
+        for id in [timed, recent] {
+            h.grant(&h.review(id)?, Term::Hour)?;
+        }
+        h.0.execute(
+            "UPDATE clips SET created=unixepoch()-8*86400 WHERE id<>?",
+            [recent],
+        )?;
+        assert_eq!(h.shared_query("")?.len(), 1);
+        h.favorite(old)?;
+        assert!(h.shared_query("old")?.is_empty());
+        let ids = HashSet::from([timed, recent]);
+        assert_eq!(
+            History::apply_batch(&path, &ids, Change::Favorite(true), "")?,
+            2
+        );
+        assert_eq!(h.shared_query("")?.len(), 1);
+        assert_eq!(h.shared_query("")?[0].id, recent);
+        h.grant(&h.review(timed)?, Term::UntilRevoked)?;
+        assert_eq!(h.shared_query("")?.len(), 2);
+        History::apply_batch(&path, &ids, Change::Favorite(false), "")?;
+        assert!(!h.list("timed", false)?[0].shared);
+        assert!(h.grant(&h.review(timed)?, Term::Hour).is_err());
+        assert_eq!(h.shared_query("")?[0].id, recent);
+        Ok(())
+    }
+
     #[test]
     fn expiration_works_without_a_running_gui() -> Result<()> {
         let h = History::open(Connection::open_in_memory()?)?;

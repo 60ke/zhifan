@@ -37,7 +37,7 @@ enum Command {
     Back,
     Copy(i64),
     CopyOnly(i64),
-    Favorite(i64),
+    Favorite(i64, bool),
     Edit(i64, bool),
     Save(bool),
     Recover,
@@ -738,6 +738,16 @@ impl Panel {
             self.hide(w)
         }
     }
+    fn active_clip(&self) -> Option<i64> {
+        if self.location_missing || self.pending_location.is_some() {
+            return None;
+        }
+        self.preview
+            .as_ref()
+            .map(|v| v.0)
+            .or_else(|| self.ids.get(self.selected).copied())
+    }
+
     fn forget_location(&mut self) {
         self.saved_results = None;
         self.pending_location = None;
@@ -954,7 +964,27 @@ impl Panel {
                 self.message = "已复制".into();
                 return Ok(());
             }
-            Favorite(id) => db.favorite(id)?,
+            Favorite(id, on) => {
+                db.set_favorite(id, on)?;
+                self.message = if on { "已收藏" } else { "已取消收藏" }.into();
+                // A second keystroke can precede the asynchronous search refresh.
+                // Remove the row now, keeping the adjacent card under the cursor.
+                if self.starred
+                    && !on
+                    && let Some(index) = self.ids.iter().position(|&v| v == id)
+                {
+                    self.ids.remove(index);
+                    if self.preview.as_ref().is_some_and(|v| v.0 == id) {
+                        self.preview = None;
+                    }
+                    if index < self.selected {
+                        self.selected -= 1;
+                        self.offset = (self.offset - self.step).max(0.);
+                        self.target = (self.target - self.step).max(0.);
+                    }
+                    self.selected = self.selected.min(self.ids.len().saturating_sub(1));
+                }
+            }
             Share(id, on) => {
                 if on {
                     self.review = Some(db.review(id)?);
@@ -1177,11 +1207,9 @@ impl Panel {
                 self.editing = None
             }
             Starred | Home => {
-                self.forget_location();
                 self.starred = matches!(a, Starred);
-                self.selected = 0;
-                self.offset = 0.;
-                self.target = 0.;
+                self.search_changed(w, cx);
+                return Ok(());
             }
             Jump(index) => {
                 if self.following_wheel {
@@ -1570,6 +1598,27 @@ impl Render for Panel {
                 if !p.focus.is_focused(w) || p.editing.is_some() {
                     return;
                 }
+                if key == "f" && !mods.alt && p.selection.mode == Mode::Off {
+                    if mods.control || mods.platform {
+                        if mods.shift && p.preview.is_none() {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            if !e.is_held {
+                                p.trigger(if p.starred { Home } else { Starred }, w, cx);
+                            }
+                            return;
+                        }
+                    } else {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        if !e.is_held
+                            && let Some(id) = p.active_clip()
+                        {
+                            p.trigger(Favorite(id, !mods.shift), w, cx);
+                        }
+                        return;
+                    }
+                }
                 // Copying for inspection must not dismiss the panel or synthesize
                 // a paste. The text reader owns plain Ctrl+C for its selection.
                 if key == "c"
@@ -1583,13 +1632,7 @@ impl Render for Panel {
                     w.prevent_default();
                     cx.stop_propagation();
                     if !e.is_held
-                        && !p.location_missing
-                        && p.pending_location.is_none()
-                        && let Some(id) = p
-                            .preview
-                            .as_ref()
-                            .map(|v| v.0)
-                            .or_else(|| p.ids.get(p.selected).copied())
+                        && let Some(id) = p.active_clip()
                     {
                         p.trigger(CopyOnly(id), w, cx);
                     }
@@ -1632,13 +1675,8 @@ impl Render for Panel {
                     && !e.is_held
                     && e.keystroke.modifiers == Modifiers::default()
                     && p.selection.mode == Mode::Off
-                    && !p.location_missing
                     && p.criteria != Search::default()
-                    && let Some(id) = p
-                        .preview
-                        .as_ref()
-                        .map(|v| v.0)
-                        .or_else(|| p.ids.get(p.selected).copied())
+                    && let Some(id) = p.active_clip()
                 {
                     p.trigger(Locate(id), w, cx);
                     return;
@@ -2572,7 +2610,10 @@ impl Render for Panel {
                             line()
                                 .child(btn("编辑", Edit(id, false)))
                                 .child(btn("标签", Edit(id, true)))
-                                .child(btn(if r.favorite { "★" } else { "☆" }, Favorite(id)))
+                                .child(btn(
+                                    if r.favorite { "★" } else { "☆" },
+                                    Favorite(id, !r.favorite),
+                                ))
                                 .when(self.history && !r.image, |s| {
                                     let label = if let Some(until) = &r.expires {
                                         format!("撤销 · {until}")
