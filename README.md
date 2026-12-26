@@ -95,6 +95,7 @@ cargo run --locked
 
 - 列表按全部历史中使用标签的记录数排序，区分原始拼写。每次打开在后台重新统计，不包含尚未保存的修改。每页最多显示 36 个标签。
 - 输入标签名会优先显示拼写相同的结果，再显示忽略大小写的完整匹配、前缀、部分匹配。输入后按回车会选中当前页第一项并应用。查找框为空时，回车只应用已选项。
+- 在标签选择器内按回车只应用筛选。返回列表后，再按回车才会复制。已应用的标签会立即发起搜索。
 - 从列表进入，选择最多 16 个标签，点击「应用筛选」。保留原有关键词、收藏和类型条件，筛选时忽略大小写。只希望移除标签条件时，点击「清空选择」后应用。
 - 从编辑器或批量标签页点「已有标签」，选好后点「填入标签」。单条编辑仍需保存，批量整理仍需选择添加或移除。批量移除按原始拼写匹配。
 
@@ -109,6 +110,8 @@ cargo run --locked
 - 一次批量修改在同一个事务内执行。任一条写入失败时整批回滚。
 
 ### 搜索正文与标签
+
+输入关键词或应用标签后，列表可能短暂显示「正在查找」。此时在列表或搜索框按回车，知返会等本次查询返回后复制首条匹配记录。超过 500 毫秒仍未完成时，需要再次按回车。更换关键词、用方向键移动列表选择、切换窗口或开始新查询会取消等待中的复制。没有匹配项时，剪贴板保持原样。
 
 在快捷面板、全部历史和 MCP 的 `search_history` 中使用同一套查询语法。MCP 只查当前授权的文本，最多返回 20 条。界面会[高亮命中的正文与标签](design/runtime-matches.png)。
 
@@ -232,6 +235,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/settings.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/batch.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/tags.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/fast_search.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/edit.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/recovery.py target/debug/zhifan
 # 在独立无头 Sway 会话中

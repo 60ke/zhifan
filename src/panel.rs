@@ -91,6 +91,20 @@ impl Editor {
     }
 }
 
+// The pending key belongs to exactly one scan. A new query or a background
+// refresh drops both the scan token and any unfulfilled request to copy.
+struct SearchTask {
+    _alive: Arc<()>,
+    accept_list_enter: bool,
+    submit: Option<(std::time::Instant, FocusHandle)>,
+}
+
+impl SearchTask {
+    fn submit(&mut self, focus: FocusHandle) {
+        self.submit = Some((std::time::Instant::now(), focus));
+    }
+}
+
 pub struct Panel {
     selection: Selection,
     picker: Option<picker::Picker>,
@@ -123,8 +137,7 @@ pub struct Panel {
     saved_results: Option<(Search, i64)>,
     pending_location: Option<i64>,
     location_missing: bool,
-    searching: Option<Arc<()>>,
-    submit: Option<std::time::Instant>,
+    searching: Option<SearchTask>,
     selected: usize,
     offset: f32,
     last_frame: Option<std::time::Instant>,
@@ -163,8 +176,8 @@ impl Panel {
                     p.focus.focus(w);
                     return;
                 }
-                if p.searching.is_some() {
-                    p.submit = Some(std::time::Instant::now());
+                if let Some(task) = &mut p.searching {
+                    task.submit(p.search.read(cx).focus_handle(cx));
                 } else if let Some(&id) = p.ids.first() {
                     p.trigger(Command::Copy(id), w, cx)
                 }
@@ -181,7 +194,13 @@ impl Panel {
         self.selected = 0;
         self.target = 0.;
         self.offset = 0.;
-        self.refresh(w, cx)
+        self.start_search(w, cx, true)
+    }
+
+    fn cancel_submit(&mut self) {
+        if let Some(task) = &mut self.searching {
+            task.submit = None;
+        }
     }
 
     pub fn new(
@@ -227,7 +246,7 @@ impl Panel {
                 p.resume(w, cx);
                 return;
             }
-            p.submit = None;
+            p.cancel_submit();
             #[cfg(target_os = "linux")]
             {
                 // Sway may queue a leave during scratchpad restoration.
@@ -290,7 +309,6 @@ impl Panel {
             pending_location: None,
             location_missing: false,
             searching: None,
-            submit: None,
             selected: 0,
             offset: 0.,
             last_frame: None,
@@ -404,7 +422,6 @@ impl Panel {
     // rescan the history for each clipboard change behind a hidden window.
     fn suspend(&mut self, w: &mut Window) {
         self.hidden = true;
-        self.submit = None;
         self.last_frame = None;
         self.images.retain(&[], w);
         self.images.close_preview(w);
@@ -727,7 +744,10 @@ impl Panel {
     }
 
     fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
-        self.submit = None;
+        self.start_search(w, cx, false);
+    }
+
+    fn start_search(&mut self, w: &Window, cx: &mut Context<Self>, from_input: bool) {
         if self.hidden {
             self.defer_refresh();
             return;
@@ -753,10 +773,16 @@ impl Panel {
         // scans stop at their next progress callback and never replace the list.
         let current = Arc::new(());
         let alive = Arc::downgrade(&current);
-        self.searching = Some(current);
+        self.searching = Some(SearchTask {
+            _alive: current,
+            accept_list_enter: from_input && changed,
+            submit: None,
+        });
+        // An applied tag filter is already complete, unlike a phrase mid-typing.
+        let debounce = changed && !criteria.text.is_empty() && self.picker.is_none();
         let path = self.model.read(cx).db_path.clone();
         cx.spawn_in(w, async move |weak, cx| {
-            if changed && !criteria.text.is_empty() {
+            if debounce {
                 Timer::after(Duration::from_millis(55)).await;
             }
             if alive.strong_count() == 0 {
@@ -770,7 +796,7 @@ impl Panel {
                 if alive.strong_count() == 0 {
                     return;
                 }
-                p.searching = None;
+                let submit = p.searching.take().and_then(|task| task.submit);
                 p.cards.clear();
                 match result {
                     Ok((ids, matcher)) => {
@@ -818,9 +844,17 @@ impl Panel {
                         p.message = format!("读取历史失败 · {e}");
                     }
                 }
-                if let Some(pressed) = p.submit.take()
+                if let Some((pressed, focus)) = submit
                     && w.is_window_active()
-                    && p.search.read(cx).focus_handle(cx).is_focused(w)
+                    && focus.is_focused(w)
+                    && !p.settings
+                    && p.editing.is_none()
+                    && p.picker.is_none()
+                    && p.review.is_none()
+                    && p.preview.is_none()
+                    && p.selection.mode == Mode::Off
+                    && p.pending_location.is_none()
+                    && !p.location_missing
                     && let Some(&id) = p.ids.first()
                 {
                     if pressed.elapsed() < Duration::from_millis(500) {
@@ -1156,6 +1190,7 @@ impl Panel {
         cx.notify();
     }
     fn trigger(&mut self, a: Command, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_submit();
         if self.selection.mode == Mode::Saving {
             return;
         }
@@ -1351,6 +1386,9 @@ impl Render for Panel {
             .on_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
+                if key != "enter" {
+                    p.cancel_submit();
+                }
                 if p.picker.is_some() {
                     if key == "escape" {
                         p.pick(picker::Action::Cancel, w, cx);
@@ -1519,6 +1557,20 @@ impl Render for Panel {
                         "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
                     )
                 {
+                    return;
+                }
+                // Returning from the picker or search field focuses the list
+                // before SQLite has necessarily produced the first matching ID.
+                if key == "enter"
+                    && !e.is_held
+                    && *mods == Modifiers::default()
+                    && p.ids.is_empty()
+                    && p.pending_location.is_none()
+                    && p.selection.mode == Mode::Off
+                    && let Some(task) = &mut p.searching
+                    && task.accept_list_enter
+                {
+                    task.submit(p.focus.clone());
                     return;
                 }
                 if let Some(&id) = p.ids.get(p.selected) {

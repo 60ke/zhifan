@@ -75,7 +75,7 @@ impl Panel {
         if !self.history || self.selection.mode == Mode::Saving {
             return;
         }
-        self.submit = None;
+        self.cancel_submit();
         self.focus.focus(w);
         self.message.clear();
         cx.notify();

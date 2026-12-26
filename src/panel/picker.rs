@@ -63,7 +63,7 @@ impl Panel {
         })
         .detach();
         input.update(cx, |s, cx| s.focus(w, cx));
-        self.submit = None;
+        self.cancel_submit();
         let path = self.model.read(cx).db_path.clone();
         let lifetime = Arc::new(());
         let alive = Arc::downgrade(&lifetime);
