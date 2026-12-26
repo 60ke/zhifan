@@ -21,46 +21,19 @@ use gpui_component::{Root, Theme, ThemeMode};
 use std::{sync::Arc, time::Duration};
 use zhifan::History;
 
-// Existing history rows can be copied without decoding a large screenshot
-// on the UI thread. Only incoming payloads carry proof of validation.
-enum ClipboardPng {
-    Incoming(zhifan::CheckedPng),
-    Stored(Vec<u8>),
-}
-
-impl ClipboardPng {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Incoming(png) => png.bytes(),
-            Self::Stored(data) => data,
-        }
-    }
-}
-
-impl PartialEq for ClipboardPng {
-    fn eq(&self, other: &Self) -> bool {
-        self.bytes() == other.bytes()
-    }
-}
-
 #[derive(PartialEq, Clone)]
 enum Content {
     Text(String),
-    Png(Arc<ClipboardPng>),
+    Png(Arc<zhifan::CheckedPng>),
 }
 impl Content {
     fn png(bytes: Vec<u8>) -> anyhow::Result<Self> {
-        Ok(Self::Png(Arc::new(ClipboardPng::Incoming(
-            zhifan::CheckedPng::new(bytes)?,
-        ))))
+        Ok(Self::Png(Arc::new(zhifan::CheckedPng::new(bytes)?)))
     }
     fn save(&self, db: &History) -> anyhow::Result<i64> {
         match self {
             Self::Text(body) => db.save(None, body, ""),
-            Self::Png(image) => match image.as_ref() {
-                ClipboardPng::Incoming(png) => db.save_checked_png(png, "图片 PNG", ""),
-                ClipboardPng::Stored(bytes) => db.save_png(bytes, "图片 PNG", ""),
-            },
+            Self::Png(image) => db.save_checked_png(image, "图片 PNG", ""),
         }
     }
 }
@@ -190,12 +163,7 @@ impl Model {
         if let Some(content) = &value {
             let capture = match content {
                 Content::Text(body) => self.db.capture(zhifan::capture::Item::Text(body)),
-                Content::Png(image) => match image.as_ref() {
-                    ClipboardPng::Incoming(png) => self.db.capture_checked_png(png),
-                    ClipboardPng::Stored(bytes) => {
-                        self.db.capture(zhifan::capture::Item::Png(bytes))
-                    }
-                },
+                Content::Png(image) => self.db.capture_checked_png(image),
             };
             match capture {
                 Ok(_) => self.status.clear(),

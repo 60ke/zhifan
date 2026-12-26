@@ -1,10 +1,11 @@
 // Keep decoded pixels for the visible range only. Each panel runs at most one
 // decode at a time even if the user scrolls past hundreds of large images.
-use super::{ClipboardPng, Panel, viewer::Viewer};
-use anyhow::{Result, ensure};
+use super::{Panel, viewer::Viewer};
+use anyhow::Result;
 use gpui::{App, AppContext, Context, RenderImage, Window};
-use image::{DynamicImage, Frame, ImageDecoder, ImageReader};
-use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
+use image::Frame;
+use std::{collections::HashMap, path::Path, sync::Arc};
+use zhifan::CheckedPng;
 
 #[derive(Default)]
 pub(super) struct Pictures {
@@ -20,14 +21,14 @@ pub(super) struct Pictures {
 }
 
 pub(super) struct Photo {
-    pub original: Arc<ClipboardPng>,
+    pub original: Arc<CheckedPng>,
     pub width: u32,
     pub height: u32,
     pub tiles: Vec<(u32, u32, Arc<RenderImage>)>,
 }
 
 impl Photo {
-    fn new(mut pixels: image::RgbaImage, bytes: Vec<u8>) -> Self {
+    fn new(mut pixels: image::RgbaImage, original: CheckedPng) -> Self {
         // Split at native resolution to stay below GPU texture limits on
         // long screenshots. Small images and thumbnails need no extra copy.
         const SIDE: u32 = 2048;
@@ -52,7 +53,7 @@ impl Photo {
             }
         }
         Self {
-            original: Arc::new(ClipboardPng::Stored(bytes)),
+            original: Arc::new(original),
             width,
             height,
             tiles,
@@ -127,7 +128,7 @@ impl Pictures {
                     let history = zhifan::History::reader(&path)?;
                     let bytes = history.png(id)?;
                     drop(history);
-                    decode(&bytes, full).map(|pixels| Photo::new(pixels, bytes))
+                    decode(bytes, full).map(|(original, pixels)| Photo::new(pixels, original))
                 })
                 .await;
             let _ = weak.update_in(cx, |p, w, cx| {
@@ -166,22 +167,17 @@ impl Pictures {
     }
 }
 
-fn decode(bytes: &[u8], full: bool) -> Result<image::RgbaImage> {
-    ensure!(bytes.len() <= 8 * 1024 * 1024, "图片过大");
-    let decoder =
-        ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png).into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    ensure!(width.saturating_mul(height) <= 12_000_000, "图片尺寸超限");
-    let original = DynamicImage::from_decoder(decoder)?;
-    let mut pixels = if !full && width.max(height) > 512 {
-        original.thumbnail(512, 512).into_rgba8()
-    } else {
-        original.into_rgba8()
-    };
+fn decode(bytes: Vec<u8>, full: bool) -> Result<(CheckedPng, image::RgbaImage)> {
+    let (original, mut pixels) = CheckedPng::decode(bytes)?;
+    if !full && pixels.width().max(pixels.height()) > 512 {
+        pixels = image::DynamicImage::ImageRgba8(pixels)
+            .thumbnail(512, 512)
+            .into_rgba8();
+    }
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Ok(pixels)
+    Ok((original, pixels))
 }
 
 pub(super) struct Repaired(pub i64);
@@ -286,7 +282,7 @@ impl Panel {
                         u32::from_be_bytes(bytes[16..20].try_into()?),
                         u32::from_be_bytes(bytes[20..24].try_into()?)
                     );
-                    let thumb = decode(bytes, false)?;
+                    let (_, thumb) = decode(bytes.to_vec(), false)?;
                     let thumbnail = Arc::new(RenderImage::new([Frame::new(thumb)]));
                     Ok(Some(Candidate {
                         plan,
@@ -345,18 +341,27 @@ mod tests {
     use super::*;
     #[test]
     fn thumbnails_preserve_aspect_color_and_original() {
-        let mut buf = Cursor::new(Vec::new());
+        let mut buf = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(1024, 256, image::Rgba([240, 11, 35, 255]))
             .write_to(&mut buf, image::ImageFormat::Png)
             .unwrap();
-        let thumb = decode(buf.get_ref(), false).unwrap();
+        let (original, thumb) = decode(buf.get_ref().clone(), false).unwrap();
+        assert_eq!(original.bytes(), buf.get_ref());
         assert_eq!(thumb.as_raw().len(), 512 * 128 * 4);
         assert_eq!(&thumb.as_raw()[..4], &[35, 11, 240, 255]);
         assert_eq!(
-            decode(buf.get_ref(), true).unwrap().as_raw().len(),
+            decode(buf.into_inner(), true).unwrap().1.as_raw().len(),
             1024 * 256 * 4
         );
-        assert!(decode(&[0; 64], false).is_err());
+        assert!(decode(vec![0; 64], false).is_err());
+    }
+
+    #[test]
+    fn preview_rejects_bad_end_checksum() {
+        let mut bytes = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")).to_vec();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(zhifan::CheckedPng::new(bytes.clone()).is_err());
+        assert!(decode(bytes, true).is_err());
     }
 
     #[test]
@@ -364,7 +369,9 @@ mod tests {
         let pixels = image::RgbaImage::from_fn(3, 4097, |x, y| {
             image::Rgba([x as u8, y as u8, (y >> 8) as u8, 255])
         });
-        let photo = Photo::new(pixels.clone(), Vec::new());
+        let mut buf = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        let photo = Photo::new(pixels.clone(), CheckedPng::new(buf.into_inner()).unwrap());
         assert_eq!(photo.tiles.len(), 3);
         let mut bytes = Vec::new();
         for (i, (x, y, tile)) in photo.tiles.iter().enumerate() {

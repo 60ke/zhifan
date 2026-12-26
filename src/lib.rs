@@ -71,9 +71,10 @@ pub fn validate_png_bounds(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Decode all rows without allocating a full raster. Preserve the original
-/// compressed bytes, including color metadata, for clipboard round trips.
-fn validate_png(bytes: &[u8]) -> Result<()> {
+fn png_reader(
+    bytes: &[u8],
+    transform: png::Transformations,
+) -> Result<png::Reader<std::io::Cursor<&[u8]>>> {
     validate_png_bounds(bytes)?;
     let mut decoder = png::Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
@@ -82,18 +83,24 @@ fn validate_png(bytes: &[u8]) -> Result<()> {
         },
     );
     decoder.ignore_checksums(false);
-    let mut reader = decoder.read_info().context("PNG 文件头无效")?;
+    decoder.set_transformations(transform);
+    let reader = decoder.read_info().context("PNG 文件头无效")?;
     ensure!(
         reader.info().animation_control.is_none(),
         "暂不支持动态 PNG"
     );
+    Ok(reader)
+}
+
+/// Clipboard capture and list copies don't need a raster.
+fn validate_png(bytes: &[u8]) -> Result<()> {
+    let mut reader = png_reader(bytes, png::Transformations::IDENTITY)?;
     while reader.next_row().context("PNG 像素数据损坏")?.is_some() {}
     reader.finish().context("PNG 不完整或校验失败")?;
     Ok(())
 }
 
-/// Only the validating constructor can issue an immutable checked payload.
-/// Linux collectors can transfer it to the UI without a second decode.
+/// Collectors and previews can transfer validated bytes without a second decode.
 #[derive(PartialEq)]
 pub struct CheckedPng(Vec<u8>);
 
@@ -101,6 +108,26 @@ impl CheckedPng {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
         validate_png(&bytes)?;
         Ok(Self(bytes))
+    }
+    /// Decode once for display and validate through IEND before exposing the
+    /// original compressed bytes for copying.
+    pub fn decode(bytes: Vec<u8>) -> Result<(Self, image::RgbaImage)> {
+        use png::Transformations as T;
+        let mut reader = png_reader(&bytes, T::ALPHA | T::STRIP_16)?;
+        let mut data = vec![0; reader.output_buffer_size().context("图片尺寸超限")?];
+        let info = reader.next_frame(&mut data).context("PNG 像素数据损坏")?;
+        reader.finish().context("PNG 不完整或校验失败")?;
+        drop(reader);
+        let pixels = match info.color_type {
+            png::ColorType::Rgba => image::RgbaImage::from_raw(info.width, info.height, data),
+            png::ColorType::GrayscaleAlpha => {
+                image::GrayAlphaImage::from_raw(info.width, info.height, data)
+                    .map(|gray| image::DynamicImage::ImageLumaA8(gray).into_rgba8())
+            }
+            _ => None,
+        }
+        .context("PNG 颜色格式无效")?;
+        Ok((Self(bytes), pixels))
     }
     pub fn bytes(&self) -> &[u8] {
         &self.0
@@ -300,6 +327,40 @@ mod tests {
     fn store() -> History {
         History::open(Connection::open_in_memory().unwrap()).unwrap()
     }
+    #[test]
+    fn preview_expands_colors_without_reencoding_original() -> Result<()> {
+        use png::{BitDepth::*, ColorType::*};
+        for (color, depth, input, rgba) in [
+            (Grayscale, One, &[0x80][..], [255, 255, 255, 255]),
+            (GrayscaleAlpha, Eight, &[51, 90], [51, 51, 51, 90]),
+            (Indexed, One, &[0], [12, 45, 78, 123]),
+            (
+                Rgb,
+                Sixteen,
+                &[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc],
+                [0x12, 0x56, 0x9a, 255],
+            ),
+        ] {
+            let mut bytes = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+                encoder.set_color(color);
+                encoder.set_depth(depth);
+                if color == Indexed {
+                    encoder.set_palette(vec![12, 45, 78]);
+                    encoder.set_trns(vec![123]);
+                }
+                let mut writer = encoder.write_header()?;
+                writer.write_image_data(input)?;
+                writer.finish()?;
+            }
+            let (original, pixels) = CheckedPng::decode(bytes.clone())?;
+            assert_eq!(pixels.get_pixel(0, 0).0, rgba, "{color:?}");
+            assert_eq!(original.bytes(), bytes);
+        }
+        Ok(())
+    }
+
     #[test]
     fn png_dimensions_are_bounded_before_capture() {
         let mut bytes = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"))[..33].to_vec();

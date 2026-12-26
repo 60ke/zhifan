@@ -62,15 +62,17 @@ def check(path):
         key("End")
         key("Control_L", "c")
         expect("one")
-        set_image(first[:33])
-        key("Home")
-        key("space")
-        time.sleep(0.7)
-        key("Control_L", "c")
-        expect("one")
-        key("Return")
-        expect("one")
-        key("Escape")
+        # Keep the complete pixel data in the second sample, corrupt only IEND.
+        for broken in (first[:33], first[:-1] + bytes([first[-1] ^ 1])):
+            set_image(broken)
+            key("Home")
+            key("space")
+            time.sleep(0.7)
+            key("Control_L", "c")
+            expect("one")
+            key("Return")
+            expect("one")
+            key("Escape")
         print(f"{width}px: PNG snapshot, reopen and broken-image copy guard OK")
 
 
