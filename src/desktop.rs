@@ -15,6 +15,7 @@ pub struct Desktop {
     ctrl: Keycode,
     v: Keycode,
     target: Option<Window>,
+    toggle_return: Option<Window>,
 }
 
 impl Desktop {
@@ -88,6 +89,7 @@ impl Desktop {
             ctrl,
             v,
             target: None,
+            toggle_return: None,
         })
     }
 
@@ -175,11 +177,21 @@ impl Desktop {
         let c = &self.conn;
         ensure!(c.get_input_focus()?.reply()?.focus == target, "焦点已改变");
         if target == self.panel {
-            self.dismiss(false)?;
+            if let Some(previous) = self.target.take().or(self.toggle_return.take()) {
+                // Even if the old target closed, the toggle still hides us.
+                let _ = self.restore(previous, false);
+            }
             return Ok(false);
         }
+        self.cancel();
+        let focus = self.map_raised()?;
+        if focus != target && focus != self.panel {
+            // Another window won focus during mapping. Withdraw without
+            // grabbing focus or leaving an unarmed, empty panel behind.
+            return Ok(false);
+        }
+        w.activate_window();
         self.target = (target > 1 && target != self.root).then_some(target);
-        self.show(w)?;
         Ok(true)
     }
 
@@ -190,20 +202,44 @@ impl Desktop {
     }
 
     pub fn show(&self, w: &gpui::Window) -> Result<()> {
-        let c = &self.conn;
-        c.map_window(self.panel)?;
-        c.configure_window(
-            self.panel,
-            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-        )?;
-        c.flush()?;
+        self.map_raised()?;
         w.activate_window();
         Ok(())
     }
 
+    fn map_raised(&self) -> Result<Window> {
+        let c = &self.conn;
+        let mapping = c.map_window(self.panel)?;
+        c.configure_window(
+            self.panel,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        )?;
+        // GPUI activates on a different X connection. A flush alone doesn't
+        // order SetInputFocus after MapWindow. Wait for a server round trip.
+        let focus = c.get_input_focus()?.reply()?.focus;
+        mapping.check()?;
+        Ok(focus)
+    }
+
     pub fn cancel(&mut self) {
         self.target = None;
+        self.toggle_return = None;
     }
+
+    pub fn blur(&mut self) {
+        // GPUI reports FocusOut during a passive shortcut grab as well as
+        // actual focus loss. Always disarm paste. Only the second shortcut
+        // may use the old target, and only if X still reports panel focus.
+        let previous = self.target.take().or(self.toggle_return.take());
+        self.toggle_return = previous.filter(|_| {
+            self.conn
+                .get_input_focus()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|reply| reply.focus == self.panel)
+        });
+    }
+
     pub fn armed(&self) -> bool {
         self.target.is_some()
     }
@@ -212,6 +248,10 @@ impl Desktop {
         let Some(target) = self.target.take() else {
             return Ok(());
         };
+        self.restore(target, paste)
+    }
+
+    fn restore(&self, target: Window, paste: bool) -> Result<()> {
         let c = &self.conn;
         ensure!(
             c.get_input_focus()?.reply()?.focus == self.panel,

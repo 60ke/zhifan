@@ -354,6 +354,8 @@ zhifan --verify "$HOME/zhifan-recoverable.json"
 
 设置中带轮廓的按钮是键盘焦点。清理和撤销共享时，先按 Tab 选择「取消」，再按一次 Tab 可选中确认按钮。直接按回车不会确认，按 Esc 可取消。进入快捷面板的设置会解除本次直接粘贴的目标。退出设置后如需直接粘贴，请回到目标应用重新唤醒知返。
 
+X11 通过 Ctrl+Alt+V 唤醒后，再按一次同一快捷键可收起面板并尝试返回原窗口。原窗口已关闭时，快捷键仍可收起面板。若中途切换到其他窗口，本次直接粘贴会取消。需要直接粘贴时，请在目标窗口重新按快捷键唤醒。
+
 X11 默认只复制。要直接粘贴，请在设置的「唤醒后」一栏启用，再从目标应用按 Ctrl+Alt+V 唤醒，松开组合键后选择内容。知返尝试恢复原窗口焦点，通过 XTEST 发送 Ctrl+V。仅适用于使用此快捷键的应用，不适用于需要 Ctrl+Shift+V 的终端。无法确认焦点或目标已关闭时请手动粘贴。通过普通点击打开的窗口和独立历史窗口只复制。使用 RandR 1.5 时会在唤醒时尝试跟随鼠标所在显示器，窗口管理器可能覆盖指定位置。
 
 ## MCP
@@ -406,6 +408,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/timed.py target
 # 后台开销、停靠和批量操作测试使用 1920×1080 的隔离桌面
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/background.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wake.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/focus_cycle.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dock.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/narrow.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repeat.py target/debug/zhifan

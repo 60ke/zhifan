@@ -426,7 +426,7 @@ impl Panel {
                     p.sway_target = None;
                 }
                 if let Some(d) = &mut p.desktop {
-                    d.cancel();
+                    d.blur();
                 }
             }
             #[cfg(any(target_os = "windows", target_os = "macos"))]
