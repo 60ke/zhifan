@@ -179,6 +179,11 @@ cargo run --locked
 
 | 输入 | 匹配范围 |
 | --- | --- |
+| `@今天`、`@today` | 本地今天的记录，跨日后自动更新 |
+| `@昨天`、`@yesterday` | 本地昨天的记录 |
+| `#设计 @近7天 登录页` | 今天和前六天中带有「设计」标签、匹配「登录页」的记录，也可写 `@7d` |
+| `@近30天`、`@30d` | 含今天在内的最近 30 个自然日 |
+| `\@今天` | 查找文字「@今天」 |
 | `@2026-04-03` | 本地时间 4 月 3 日全天的记录 |
 | `#设计 @2026-04-01..2026-04-03 登录页` | 4 月 1 日至 3 日（含首尾两天）带有「设计」标签且匹配「登录页」的记录 |
 | `\@2026-04-03` | 查找正文或标签里写出的日期字符串，包含开头的 @ |
@@ -191,7 +196,9 @@ cargo run --locked
 
 在列表中按 `Ctrl+D` 筛选今天，按 `Ctrl+Shift+D` 筛选昨天，macOS 也可用 ⌘ 代替 Ctrl。再按相同组合键可移除对应日期，保留标签、关键词和收藏条件。快捷键会写入具体日期，跨过午夜后仍显示原来的日期。[查看雾白主题下的筛选结果](design/runtime-dates.png)。
 
-日期以卡片显示的本地时间为准。先写标签，再写日期，最后写关键词，各部分用空格分开。仅识别完整有效的年月日或闭区间。无效日期按普通文字查找，起始日期晚于结束日期时没有匹配项。
+相对日期按本地自然日计算。跨过午夜时，打开的列表会自动刷新，收进托盘的面板会在唤醒时刷新。原记录已不在范围内时，请重新选择后再复制。MCP 在每次调用时计算日期，仍只返回已授权文本。
+
+日期以卡片显示的本地时间为准。先写标签，再写日期，最后写关键词，各部分用空格分开。支持上表中的相对日期、完整有效的年月日和闭区间。无效日期按普通文字查找，起始日期晚于结束日期时没有匹配项。
 
 查询忽略大小写，使用 Unicode 简单大小写折叠。重音符号仍有区别。开头最多识别 16 个标签和一个可选日期条件，其余部分作为连续关键词。命中预览不改变原文。
 
@@ -386,6 +393,7 @@ ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/search.py targe
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/wheel.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/seek.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/dates.py target/debug/zhifan
+ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/midnight.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/viewer.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/repair.py target/debug/zhifan
 ZHIFAN_TEST_DISPLAY="$DISPLAY" dbus-run-session -- python3 tests/reader.py target/debug/zhifan

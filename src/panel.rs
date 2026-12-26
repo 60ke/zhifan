@@ -274,6 +274,7 @@ pub struct Panel {
     // IDs stay stable when clipboard entries arrive during an async search.
     saved_results: Option<(Search, Anchor)>,
     pending_location: Option<Anchor>,
+    deferred_first: Option<Anchor>,
     saved_id: Option<i64>,
     recent_restore: Option<zhifan::search::Identities>,
     before_restore: Option<Search>,
@@ -376,6 +377,20 @@ impl Panel {
                 Self::position_native(w, &initial);
             });
         }
+        cx.subscribe_in(&model, w, |p, _, _: &DayChanged, w, cx| {
+            if p.criteria.rolling() {
+                // Do not retarget a queued copy to the new day's first row.
+                p.cancel_submit();
+                p.defer_refresh();
+                if p.pending_location.is_none() && !p.location_missing {
+                    p.pending_location = p.deferred_first.take();
+                }
+                if !p.hidden {
+                    p.refresh(w, cx);
+                }
+            }
+        })
+        .detach();
         cx.subscribe_in(&model, w, |p, _, event: &pictures::Repaired, w, cx| {
             p.images.invalidate(event.0, w);
             cx.notify();
@@ -474,6 +489,7 @@ impl Panel {
             matcher: Default::default(),
             saved_results: view.saved_results,
             pending_location: view.anchor,
+            deferred_first: None,
             saved_id: None,
             location_missing: view.missing,
             searching: None,
@@ -606,6 +622,13 @@ impl Panel {
     fn defer_refresh(&mut self) {
         self.searching = None;
         if !self.refresh_on_show {
+            // Follow new arrivals at the head during the same day. Keep an
+            // anchor in reserve only for a rolling query crossing midnight.
+            self.deferred_first = if self.criteria.rolling() && self.selected == 0 {
+                self.ids.first().map(|&id| self.anchor_for(id))
+            } else {
+                None
+            };
             if (self.selected > 0 || self.saved_results.is_some() || self.preview.is_some())
                 && self.pending_location.is_none()
                 && !self.location_missing
@@ -625,14 +648,17 @@ impl Panel {
         if !self.hidden {
             return;
         }
+        let previous_day = self.model.read(cx).day;
         let changed = self.model.update(cx, |m, cx| m.sync_external(cx));
+        // The day-change subscriber needs the deferred anchor before we scan.
+        let rolling_over = previous_day != self.model.read(cx).day && self.criteria.rolling();
         if changed {
             // Invalidate IDs before accepting keys. The model observer will
             // apply dock settings and issue one refresh for this window.
             self.defer_refresh();
         }
         self.hidden = false;
-        if self.refresh_on_show && !changed {
+        if self.refresh_on_show && !changed && !rolling_over {
             self.refresh(w, cx);
         }
         cx.notify();
@@ -1112,6 +1138,7 @@ impl Panel {
         // scans stop at their next progress callback and never replace the list.
         let current = Arc::new(());
         let alive = Arc::downgrade(&current);
+        self.deferred_first = None;
         let waking = std::mem::take(&mut self.refresh_on_show);
         self.searching = Some(SearchTask {
             _alive: current,

@@ -50,6 +50,9 @@ fn read(cx: &App) -> Option<Content> {
     })
 }
 
+struct DayChanged;
+impl EventEmitter<DayChanged> for Model {}
+
 struct Model {
     db_path: std::path::PathBuf,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -64,6 +67,7 @@ struct Model {
     output: output::ImageWriter,
     db: History,
     version: Option<i64>,
+    day: chrono::NaiveDate,
     recording: Session,
     last: Option<Content>,
     icon: Arc<Image>,
@@ -73,6 +77,12 @@ impl Model {
     // Compare PRAGMA data_version only on the connection that produced it.
     // On wake, a failed check must also invalidate the cached selection.
     fn sync_external(&mut self, cx: &mut Context<Self>) -> bool {
+        // Reuse the visible-window tick and the synchronous wake check.
+        let day = chrono::Local::now().date_naive();
+        if day != self.day {
+            self.day = day;
+            cx.emit(DayChanged);
+        }
         let current = self.db.data_version().ok();
         if current.is_some() && current == self.version {
             return false;
@@ -476,6 +486,7 @@ fn main() -> anyhow::Result<()> {
                 windows: Default::default(),
                 output: Default::default(),
                 version: db.data_version().ok(),
+                day: chrono::Local::now().date_naive(),
                 db,
                 recording: Session::Paused,
                 last: None,

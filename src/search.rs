@@ -43,13 +43,20 @@ impl Search {
         (tags, phrase)
     }
 
+    pub fn rolling(&self) -> bool {
+        matches!(
+            Dates::split(self.tag_prefix().1).0,
+            Some(Dates::Relative(..))
+        )
+    }
+
     /// Keep the day visible in the query. A shortcut never becomes a
     /// rolling filter when the window is reopened after midnight.
     pub fn toggle_day(&self, day: NaiveDate) -> String {
         let (tags, rest) = self.tag_prefix();
         let (dates, phrase) = Dates::split(rest);
         let mut words: Vec<_> = tags.into_iter().map(|tag| format!("#{tag}")).collect();
-        if dates != Some(Dates(day, day)) {
+        if dates != Some(Dates::Fixed(day, day)) {
             words.push(format!("@{day}"));
         } else if phrase.starts_with('#') || Dates::split(phrase).0.is_some() {
             // Removing the first date must not promote literal text to a filter.
@@ -135,7 +142,11 @@ pub(crate) fn literal(text: &str) -> Result<Regex> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Dates(NaiveDate, NaiveDate);
+enum Dates {
+    Fixed(NaiveDate, NaiveDate),
+    // Inclusive offsets in calendar days before today, not 24-hour periods.
+    Relative(u64, u64),
+}
 
 impl Dates {
     fn split(input: &str) -> (Option<Self>, &str) {
@@ -143,19 +154,39 @@ impl Dates {
         let Some(token) = input[..end].strip_prefix('@') else {
             return (None, input);
         };
+        let relative = match token {
+            "今天" | "today" => Some(Self::Relative(0, 0)),
+            "昨天" | "yesterday" => Some(Self::Relative(1, 1)),
+            "近7天" | "7d" => Some(Self::Relative(6, 0)),
+            "近30天" | "30d" => Some(Self::Relative(29, 0)),
+            _ => None,
+        };
+        if relative.is_some() {
+            return (relative, input[end..].trim_start());
+        }
         let (first, last) = token.split_once("..").unwrap_or((token, token));
         let parse = |s: &str| {
             let day = s.parse::<NaiveDate>().ok()?;
             (s.len() == 10 && day.to_string() == s).then_some(day)
         };
         match (parse(first), parse(last)) {
-            (Some(a), Some(b)) => (Some(Self(a, b)), input[end..].trim_start()),
+            (Some(a), Some(b)) => (Some(Self::Fixed(a, b)), input[end..].trim_start()),
             _ => (None, input),
         }
     }
 
+    fn bounds(self, today: NaiveDate) -> (NaiveDate, NaiveDate) {
+        match self {
+            Self::Fixed(first, last) => (first, last),
+            Self::Relative(first, last) => (
+                today - chrono::Days::new(first),
+                today - chrono::Days::new(last),
+            ),
+        }
+    }
+
     fn constrain(self, sql: &mut String) {
-        let Self(first, last) = self;
+        let (first, last) = self.bounds(chrono::Local::now().date_naive());
         // Bound the index scan before checking exact calendar days using
         // the same SQLite localtime conversion as the displayed timestamps.
         // Only validated calendar values and computed integers enter SQL.
@@ -350,6 +381,67 @@ mod tests {
             assert!(h.list(&format!("@{next}..{day}"), false)?.is_empty());
             assert!(h.list(&format!("@{day}"), true)?.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_calendar_filters_preserve_fixed_and_literal_dates() -> Result<()> {
+        let today = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
+        for (zh, en, start, end) in [
+            ("今天", "today", "2024-03-01", "2024-03-01"),
+            ("昨天", "yesterday", "2024-02-29", "2024-02-29"),
+            ("近7天", "7d", "2024-02-24", "2024-03-01"),
+            ("近30天", "30d", "2024-02-01", "2024-03-01"),
+        ] {
+            for token in [zh, en] {
+                let q = Search {
+                    text: format!("#工作 @{token} 日报"),
+                    ..Default::default()
+                };
+                assert!(q.rolling());
+                assert_eq!(
+                    q.compile()?.dates.unwrap().bounds(today),
+                    (start.parse()?, end.parse()?)
+                );
+                assert_eq!(q.toggle_day(today), "#工作 @2024-03-01 日报");
+            }
+        }
+        for text in [
+            r"\@今天",
+            "@今天开会",
+            "@7days",
+            "@2024-03-01",
+            "hello @today",
+        ] {
+            assert!(
+                !Search {
+                    text: text.into(),
+                    ..Default::default()
+                }
+                .rolling()
+            );
+        }
+        let q = Search {
+            text: "@2024-03-01 @今天".into(),
+            ..Default::default()
+        };
+        assert_eq!(q.toggle_day(today), r"\@今天");
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_search_includes_both_local_boundaries() -> Result<()> {
+        let h = History::open(Connection::open_in_memory()?)?;
+        for days in [-30, -29, -7, -6, -1, 0, 1] {
+            let id = h.save(None, &format!("日报 {days}"), "工作")?;
+            h.0.execute("UPDATE clips SET created=unixepoch('now','localtime','start of day',?1,'+12 hours','utc') WHERE id=?2",
+                rusqlite::params![format!("{days} days"), id])?;
+        }
+        for (token, count) in [("today", 1), ("昨天", 1), ("近7天", 3), ("30d", 5)] {
+            assert_eq!(h.list(&format!("#工作 @{token} 日报"), false)?.len(), count);
+        }
+        h.save(None, "@今天", "")?;
+        assert_eq!(h.list(r"\@今天", false)?.len(), 1);
         Ok(())
     }
 
