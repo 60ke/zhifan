@@ -1698,7 +1698,7 @@ impl Panel {
             self.navigation.reset(a);
         }
         if let ResolveRepair(confirm) = a {
-            self.resolve_repair(confirm, cx);
+            self.resolve_repair(confirm, w, cx);
             return;
         }
         if let Repair(id) = a {
@@ -1835,7 +1835,7 @@ fn danger_color(theme: usize) -> u32 {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.hidden || self.preview.is_none() {
-            self.images.clear_repair(cx);
+            self.images.clear_repair(w);
         }
         if self.hidden {
             return div();
@@ -1971,7 +1971,7 @@ impl Render for Panel {
                     w.prevent_default();
                     cx.stop_propagation();
                     if key == "escape" {
-                        p.resolve_repair(false, cx);
+                        p.resolve_repair(false, w, cx);
                     }
                     return;
                 }
@@ -2905,17 +2905,20 @@ impl Render for Panel {
             }
             self.following_wheel = self.offset != self.target;
         }
-        let n = (span / self.step).ceil() as usize + 1;
-        let visible = &self.ids[start.min(total)..(start + n).min(total)];
+        let end = (((self.offset + span) / self.step).ceil() as usize).min(total);
+        let visible = &self.ids[start.min(end)..end];
+        // Avoid starting decodes for cards that are just passing through.
+        let destination =
+            (self.target / self.step) as usize..((self.target + span) / self.step).ceil() as usize;
         self.cards.retain(|id, _| visible.contains(id));
         self.images.retain(visible, w);
-        for &id in visible {
+        for (i, &id) in visible.iter().enumerate() {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.cards.entry(id)
                 && let Ok(card) = self.matcher.preview(&m.db, id)
             {
                 entry.insert(card);
             }
-            if self.cards.get(&id).is_some_and(|r| r.image) {
+            if destination.contains(&(start + i)) && self.cards.get(&id).is_some_and(|r| r.image) {
                 self.images.request(id, false, &m.db_path, w, cx);
             }
         }

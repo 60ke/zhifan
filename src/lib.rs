@@ -112,18 +112,39 @@ impl CheckedPng {
     /// Decode once for display and validate through IEND before exposing the
     /// original compressed bytes for copying.
     pub fn decode(bytes: Vec<u8>) -> Result<(Self, image::RgbaImage)> {
+        Self::decode_while(bytes, || true)
+    }
+
+    /// Stop work on stale display requests. Partial images are never returned.
+    pub fn decode_while(
+        bytes: Vec<u8>,
+        keep: impl Fn() -> bool,
+    ) -> Result<(Self, image::RgbaImage)> {
         use png::Transformations as T;
+        ensure!(keep(), "图片请求已取消");
         let mut reader = png_reader(&bytes, T::ALPHA | T::STRIP_16)?;
         let mut data = vec![0; reader.output_buffer_size().context("图片尺寸超限")?];
-        let info = reader.next_frame(&mut data).context("PNG 像素数据损坏")?;
+        let (width, height) = reader.info().size();
+        let color = reader.output_color_type().0;
+        if reader.info().interlaced {
+            // Let the decoder assemble the Adam7 passes.
+            reader.next_frame(&mut data).context("PNG 像素数据损坏")?;
+        } else {
+            let stride = reader.output_line_size(width).context("图片尺寸超限")?;
+            for row in data.chunks_exact_mut(stride) {
+                ensure!(keep(), "图片请求已取消");
+                reader.read_row(row)?.context("PNG 缺少像素行")?;
+            }
+            // Flush the last IDAT before checking the rest of the stream.
+            ensure!(reader.next_row()?.is_none(), "PNG 像素行超限");
+        }
+        ensure!(keep(), "图片请求已取消");
         reader.finish().context("PNG 不完整或校验失败")?;
         drop(reader);
-        let pixels = match info.color_type {
-            png::ColorType::Rgba => image::RgbaImage::from_raw(info.width, info.height, data),
-            png::ColorType::GrayscaleAlpha => {
-                image::GrayAlphaImage::from_raw(info.width, info.height, data)
-                    .map(|gray| image::DynamicImage::ImageLumaA8(gray).into_rgba8())
-            }
+        let pixels = match color {
+            png::ColorType::Rgba => image::RgbaImage::from_raw(width, height, data),
+            png::ColorType::GrayscaleAlpha => image::GrayAlphaImage::from_raw(width, height, data)
+                .map(|gray| image::DynamicImage::ImageLumaA8(gray).into_rgba8()),
             _ => None,
         }
         .context("PNG 颜色格式无效")?;
@@ -359,6 +380,21 @@ mod tests {
             assert_eq!(original.bytes(), bytes);
         }
         Ok(())
+    }
+
+    #[test]
+    fn cancelled_decode_never_returns_partial_pixels() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(32, 100)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        let checks = std::cell::Cell::new(0);
+        let result = CheckedPng::decode_while(out.into_inner(), || {
+            checks.set(checks.get() + 1);
+            checks.get() < 10
+        });
+        assert!(matches!(result, Err(e) if e.to_string().contains("已取消")));
+        assert_eq!(checks.get(), 10);
     }
 
     #[test]

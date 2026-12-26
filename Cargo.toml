@@ -46,3 +46,11 @@ resolver = "3"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 zhifan-native = { path = "crates/native" }
+
+# Keep the PNG and image processing hot paths responsive in development builds.
+[profile.dev.package."png:0.18.1"]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3

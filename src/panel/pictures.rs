@@ -4,8 +4,32 @@ use super::{Panel, viewer::Viewer};
 use anyhow::Result;
 use gpui::{App, AppContext, Context, RenderImage, Window};
 use image::Frame;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::HashMap, path::Path, sync::Arc};
 use zhifan::CheckedPng;
+
+// GPUI 0.2.2 can draw without presenting during rapid input. Blade may still
+// have a pending upload referencing this atlas slot. Frame callbacks run
+// *before* presentation, so allow one presentation between removal and eviction.
+fn retire(window: &Window, image: Arc<RenderImage>) {
+    window.on_next_frame(move |w, _| {
+        w.on_next_frame(move |w, _| {
+            let _ = w.drop_image(image);
+        });
+    });
+}
+
+struct Loading {
+    id: i64,
+    full: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Loading {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Pictures {
@@ -14,8 +38,7 @@ pub(super) struct Pictures {
     pub viewer: Viewer,
     pub list_copy: Option<gpui::Task<()>>,
     pub pending_copy: Option<(super::Command, std::time::Instant)>,
-    busy: bool,
-    generation: u64,
+    loading: Option<Loading>,
     pub checking: Option<gpui::Task<()>>,
     pub candidate: Option<Candidate>,
 }
@@ -71,7 +94,13 @@ impl Pictures {
     }
 
     pub fn release(&mut self, cx: &mut App) {
-        self.clear_repair(cx);
+        if let Some(job) = &self.loading {
+            job.cancel();
+        }
+        self.checking = None;
+        if let Some(candidate) = self.candidate.take() {
+            cx.drop_image(candidate.thumbnail, None);
+        }
         for image in self.thumbnails.drain().filter_map(|(_, item)| item) {
             cx.drop_image(image, None);
         }
@@ -83,22 +112,33 @@ impl Pictures {
     }
 
     pub fn retain(&mut self, visible: &[i64], window: &mut Window) {
+        if let Some(job) = &self.loading
+            && !job.full
+            && !visible.contains(&job.id)
+        {
+            job.cancel();
+        }
         self.thumbnails.retain(|id, image| {
             if visible.contains(id) {
                 return true;
             }
             if let Some(image) = image.take() {
-                let _ = window.drop_image(image);
+                retire(window, image);
             }
             false
         });
     }
 
     pub fn close_preview(&mut self, window: &mut Window) {
+        if let Some(job) = &self.loading
+            && job.full
+        {
+            job.cancel();
+        }
         self.pending_copy = None;
         if let Some((_, Some(photo))) = self.full.take() {
             for (_, _, tile) in &photo.tiles {
-                let _ = window.drop_image(tile.clone());
+                retire(window, tile.clone());
             }
         }
     }
@@ -116,24 +156,41 @@ impl Pictures {
         } else {
             self.thumbnails.contains_key(&id)
         };
-        if self.busy || cached {
+        if let Some(job) = &self.loading {
+            if full && (!job.full || job.id != id) {
+                job.cancel();
+            }
+            // Keep the slot occupied until the worker acknowledges cancellation.
             return;
         }
-        self.busy = true;
-        let generation = self.generation;
+        if cached {
+            return;
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.loading = Some(Loading {
+            id,
+            full,
+            cancelled: cancelled.clone(),
+        });
         let path = path.to_owned();
         cx.spawn_in(w, async move |weak, cx| {
             let image = cx
                 .background_spawn(async move {
+                    let keep = || !cancelled.load(Ordering::Relaxed);
+                    anyhow::ensure!(keep(), "图片请求已取消");
                     let history = zhifan::History::reader(&path)?;
                     let bytes = history.png(id)?;
                     drop(history);
-                    decode(bytes, full).map(|(original, pixels)| Photo::new(pixels, original))
+                    let (original, pixels) = decode_while(bytes, full, keep)?;
+                    anyhow::ensure!(keep(), "图片请求已取消");
+                    Ok::<_, anyhow::Error>(Photo::new(pixels, original))
                 })
                 .await;
             let _ = weak.update_in(cx, |p, w, cx| {
-                p.images.busy = false;
-                if p.images.generation != generation {
+                let Some(job) = p.images.loading.take() else {
+                    return;
+                };
+                if job.cancelled.load(Ordering::Relaxed) {
                     cx.notify();
                     return;
                 }
@@ -168,7 +225,16 @@ impl Pictures {
 }
 
 fn decode(bytes: Vec<u8>, full: bool) -> Result<(CheckedPng, image::RgbaImage)> {
-    let (original, mut pixels) = CheckedPng::decode(bytes)?;
+    decode_while(bytes, full, || true)
+}
+
+fn decode_while(
+    bytes: Vec<u8>,
+    full: bool,
+    keep: impl Fn() -> bool,
+) -> Result<(CheckedPng, image::RgbaImage)> {
+    let (original, mut pixels) = CheckedPng::decode_while(bytes, &keep)?;
+    anyhow::ensure!(keep(), "图片请求已取消");
     if !full && pixels.width().max(pixels.height()) > 512 {
         pixels = image::DynamicImage::ImageRgba8(pixels)
             .thumbnail(512, 512)
@@ -193,19 +259,23 @@ impl Pictures {
     pub fn invalidate(&mut self, id: i64, w: &mut Window) {
         self.pending_copy = None;
         self.list_copy = None;
-        self.generation = self.generation.wrapping_add(1);
+        if let Some(job) = &self.loading
+            && job.id == id
+        {
+            job.cancel();
+        }
         if let Some(Some(image)) = self.thumbnails.remove(&id) {
-            let _ = w.drop_image(image);
+            retire(w, image);
         }
         if self.full(id).is_some() {
             self.close_preview(w);
         }
     }
 
-    pub fn clear_repair(&mut self, cx: &mut App) {
+    pub fn clear_repair(&mut self, w: &mut Window) {
         self.checking = None;
         if let Some(candidate) = self.candidate.take() {
-            cx.drop_image(candidate.thumbnail, None);
+            retire(w, candidate.thumbnail);
         }
     }
 }
@@ -311,10 +381,10 @@ impl Panel {
         }));
     }
 
-    pub(super) fn resolve_repair(&mut self, confirm: bool, cx: &mut Context<Self>) {
+    pub(super) fn resolve_repair(&mut self, confirm: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.images.checking = None;
         if let Some(candidate) = self.images.candidate.take() {
-            cx.drop_image(candidate.thumbnail, None);
+            retire(w, candidate.thumbnail);
             let id = candidate.plan.id();
             if confirm && self.preview.as_ref().is_some_and(|v| v.0 == id) {
                 self.message = match self.model.read(cx).db.confirm_image_repair(candidate.plan) {
