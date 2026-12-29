@@ -1,0 +1,67 @@
+name: Extract signed ARM64 app from a verified universal build
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Native package checks run ID for a version tag
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  extract:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - name: Identify the tagged build
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: |
+          set -euo pipefail
+          [[ $RUN =~ ^[0-9]+$ ]]
+          data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN")
+          jq -e '.event == "push" and .path == ".github/workflows/native.yml"' <<< "$data" >/dev/null
+          tag=$(jq -r .head_branch <<< "$data")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(jq -r .head_sha <<< "$data")
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha) == "$sha" ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: zhifan-macos-15-intel-${{ steps.source.outputs.sha }}
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - name: Preserve the original ARM64 slice and verify the repacked app
+        run: |
+          set -euo pipefail
+          zip=zhifan-macos-universal.zip
+          diff -u <(shasum -a 256 "$zip") "$zip.sha256"
+          ditto -x -k "$zip" original
+          app=知返.app
+          exe="$app/Contents/MacOS/zhifan"
+          codesign --verify --strict --all-architectures "original/$app"
+          lipo "original/$exe" -verify_arch arm64 x86_64
+          ditto "original/$app" "$app"
+          lipo "original/$exe" -thin arm64 -output "$exe"
+          chmod 755 "$exe"
+          codesign --verify --strict "$app"
+          mkdir verified
+          out=zhifan-macos-arm64.zip
+          ditto -c -k --keepParent "$app" "verified/$out"
+          ditto -x -k "verified/$out" check
+          codesign --verify --strict "check/$app"
+          [[ $(lipo -archs "check/$exe") == arm64 ]]
+          cmp "$exe" "check/$exe"
+          cd verified
+          shasum -a 256 "$out" > "$out.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extracted-arm64-${{ steps.source.outputs.sha }}
+          path: verified/
+          retention-days: 7
+          overwrite: true
