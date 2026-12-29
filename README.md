@@ -4,7 +4,7 @@
 
 Rust + GPUI 独立开发版，工具栏使用 B0 红底白字斜排图标。原有 Pasto 客户端与数据保持独立。支持本地构建 Debian 开发包和手动导入 Pasto JSON。
 
-[Windows 和 macOS 测试包](https://github.com/60ke/zhifan/actions/workflows/native.yml) · [全部设计稿](design/README.md) · [Pasto 旧版](https://github.com/60ke/zhifan/tree/legacy/pasto)
+[正式下载](https://github.com/60ke/zhifan/releases) · [跨平台测试包](https://github.com/60ke/zhifan/actions/workflows/native.yml) · [全部设计稿](design/README.md) · [Pasto 旧版](https://github.com/60ke/zhifan/tree/legacy/pasto)
 
 ### 当前运行截图
 
@@ -342,11 +342,22 @@ Windows、macOS 和 Sway 的直接粘贴从开始收起面板计时，超过 750
 | [Windows Server 2025 x64 · MSVC](https://github.com/60ke/zhifan/actions/runs/52007730312/job/160802564584) | 4 项通过，跳过 1 项交互桌面测试 | ZIP 解包、版本和自检通过 |
 | [macOS 15 · Apple Silicon · Xcode 16.4](https://github.com/60ke/zhifan/actions/runs/52007730312/job/160802564349) | 4 项通过 | ZIP 解包、应用临时签名、版本和自检通过 |
 
-[Native package checks](https://github.com/60ke/zhifan/actions/workflows/native.yml) 支持从 Actions 手动运行。推送到 main 的改动涉及原生适配模块、Windows 或 macOS 打包脚本、根目录的 Cargo 清单、锁文件、构建脚本或该工作流时，也会自动运行。只修改 `src/` 时可手动触发。工作流使用只读仓库权限，不创建 Release。
+### 自动发布
+
+[GitHub Actions](https://github.com/60ke/zhifan/actions/workflows/native.yml) 在 main 的工作流、打包脚本、原生模块、构建脚本或根 Cargo 清单和锁文件变化时验证 Windows x64、macOS ARM64 和 Linux amd64。仅修改 `src/` 时可手动运行。分支推送和手动运行都不会创建 Release。
+
+1. 提交根目录 `Cargo.toml` 和 `Cargo.lock` 中的版本更新。使用三段数字版本号。
+2. 在 Actions 选择 Run workflow，勾选 `rehearsal` 试跑。该选项优先于 `universal`。检查 `release-assets` 中的 Windows x64 ZIP、macOS ARM64 ZIP、macOS 通用 ZIP、Ubuntu 24.04 上构建的 amd64 DEB 和 `SHA256SUMS.txt`。
+3. 在准备发布的提交上执行 `version=$(packaging/deb-version.sh release)`、`git tag "v$version"` 和 `git push origin "refs/tags/v$version"`。只推送与版本相符的新标签。历史上的 `linux-v*` 标签不触发该流程。
+4. 标签推送会重新构建四个包。全部解包自检、文件清单和 SHA-256 校验通过后，独立发布任务复核标签对应的提交，在 [Releases](https://github.com/60ke/zhifan/releases) 创建带自动说明的版本。只有该任务获得写权限。构建失败可在 Actions 重跑失败任务，已公开版本不会被覆盖。
+
+从 Release 下载时无需解开 Actions 外层归档。在四个文件和校验清单所在目录运行 `sha256sum -c SHA256SUMS.txt`，macOS 可用 `shasum -a 256 -c SHA256SUMS.txt`。只下载一个文件时，对照清单里对应的哈希值即可。
+
+#### 本地和单平台测试包
 
 若需要同时支持 Intel 和 Apple Silicon，手动运行时勾选 `universal`。该模式仅在 Intel Mac 上构建通用包。解压后会核对两种架构和签名，运行自检只覆盖 Intel。也可在本机运行 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 后执行 `./packaging/macos.sh --universal`，自检覆盖本机架构。通用包与单架构包都只有临时签名。
 
-登录 GitHub，打开通过检查的运行记录，在 Artifacts 区域下载对应系统的测试包。每个平台的产物保留 7 天。先解压外层归档，再用其中的 `.sha256` 文件核对内层 ZIP，校验方法见[离线自检](#离线自检)。Windows x64 包未签名。macOS ARM64 包请保留完整的「知返.app」目录。启动后在「设置 → 关于知返」中查看提交号，与运行记录的提交前 12 位核对。
+登录 GitHub，打开通过检查的运行记录，在 Artifacts 区域下载对应系统的测试包。每个平台的产物保留 7 天。先解压外层归档，再用其中的 `.sha256` 文件核对内层 ZIP 或 DEB，校验方法见[离线自检](#离线自检)。Windows x64 包未签名。macOS ARM64 包请保留完整的「知返.app」目录。启动后在「设置 → 关于知返」中查看提交号，与运行记录的提交前 12 位核对。
 
 这两项检查没有在交互桌面上验证全局快捷键、多屏定位、焦点恢复或直接粘贴。macOS 包没有开发者签名和公证。Rust 提示依赖 `proc-macro-error2 2.0.1` 和 macOS 端的 `block 0.1.6` 存在未来兼容性警告，升级工具链时需复查。
 
