@@ -44,12 +44,13 @@ impl ClipboardWriter {
 
     #[cfg(target_os = "linux")]
     pub fn write(&mut self, bytes: &[u8], _: &gpui::App) -> anyhow::Result<()> {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if let Some(display) = crate::wayland::display() {
             use std::{
                 io::Write,
                 process::{Command, Stdio},
             };
             let mut child = Command::new("wl-copy")
+                .env("WAYLAND_DISPLAY", display)
                 .env_remove("XDG_ACTIVATION_TOKEN")
                 .args(["--type", "image/png"])
                 .stdin(Stdio::piped())

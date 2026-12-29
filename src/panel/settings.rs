@@ -235,6 +235,9 @@ fn miniature(theme: usize, dock: &dock::Dock) -> Div {
 impl Panel {
     #[cfg(target_os = "linux")]
     fn x11_shortcut(&self, cx: &App) -> Option<(&'static str, bool)> {
+        if crate::wayland::display().is_some() {
+            return None;
+        }
         if self.history {
             let panel = self.model.read(cx).windows[0].as_ref()?.1.upgrade()?;
             panel

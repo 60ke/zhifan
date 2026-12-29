@@ -159,7 +159,7 @@ impl Model {
             self.wayland = None;
         }
         #[cfg(target_os = "linux")]
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if wayland::display().is_some() {
             if self.recording.active() {
                 match wayland::start(self.recording, cx) {
                     Ok(watch) => self.wayland = Some(watch),
@@ -346,6 +346,8 @@ fn open(
     } else {
         WindowOptions {
             titlebar: None,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
             window_background: WindowBackgroundAppearance::Blurred,
             kind: WindowKind::Floating,
             ..options
@@ -510,6 +512,8 @@ fn main() -> anyhow::Result<()> {
     } else {
         Launch::Panel
     };
+    #[cfg(target_os = "linux")]
+    desktop::select_panel_backend()?;
     let path = zhifan::path()?;
     #[cfg(target_os = "linux")]
     let startup = instance::Request::new(mode);

@@ -372,7 +372,8 @@ Windows 通过系统窗口句柄识别焦点控件，macOS 使用辅助功能接
 - 同一数据目录只启动一个图形进程。再次运行 `zhifan` 可唤起已有面板，`zhifan --history` 打开或聚焦历史窗口。MCP 进程独立。
 - 检测到可用的 StatusNotifierItem 托盘时，主面板显示「收起」。收起后维持原有记录状态，可以通过 B0 托盘图标恢复面板、打开历史、暂停或开启记录、退出。没有托盘时「×」关闭窗口，所有窗口关闭后应用退出。设置中可随时退出应用。
 - 原生 Wayland 会话需要合成器支持 ext-data-control-v1 或 wlr-data-control。开启记录时建立独立连接，忽略初始内容和鼠标划选，暂停后断开。会跳过带有部分密码管理器提示的内容，仍需主动保护敏感数据。缺少协议时会停止记录并提示。此时可以在窗口获得焦点后手动保存。
-- KDE 和 GNOME 可将自定义快捷键绑定到 `zhifan` 或 `zhifan --history`。桌面启动器提供 `XDG_ACTIVATION_TOKEN` 时，知返会将它转交给对应窗口。能否置前由合成器决定。
+- KDE Plasma 的 Wayland 会话如果提供 XWayland，知返默认用它显示窗口，以便跟随鼠标屏幕并贴边。自动采集仍通过 Wayland 数据控制协议，图片写回需要 wl-copy。此模式不注册 X11 全局快捷键，也不模拟输入。窗口和手动剪贴板交互受 XWayland 的隔离限制。需要全程使用原生 Wayland 时，完全退出后运行 `ZHIFAN_BACKEND=wayland zhifan`，此时窗口位置由 KWin 决定。
+- KDE 和 GNOME 可将自定义快捷键绑定到 `zhifan` 或 `zhifan --history`。原生 Wayland 会话下，桌面启动器提供 `XDG_ACTIVATION_TOKEN` 时，知返会将它转交给对应窗口。能否置前由合成器决定。
 - Sway 上使用当前会话的 IPC 仅调整知返快捷面板，独立历史窗口由桌面管理。其他 Wayland 合成器可能覆盖位置和尺寸。Sway 可将自选快捷键绑定到 `zhifan --summon`，例如 `bindsym Ctrl+Mod1+v exec zhifan --summon`。普通启动、托盘和历史窗口仅复制。
 - Sway 直接粘贴默认关闭，需在设置中单独启用。只在通过 `--summon` 唤醒并主动选择记录后生效。知返收起面板，核对原窗口的容器和进程、剪贴板回读内容，再通过虚拟键盘协议发送 Ctrl+V。需桌面允许该协议，目标应用需支持 Ctrl+V。检查失败时手动粘贴。焦点检查与键盘事件无法原子执行，操作期间请勿切换窗口。其他 Wayland 桌面仍需手动粘贴。
 

@@ -29,6 +29,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1 as wlr_offer,
 };
 
+pub fn display() -> Option<std::ffi::OsString> {
+    std::env::var_os("WAYLAND_DISPLAY").or_else(|| std::env::var_os("ZHIFAN_WAYLAND_DISPLAY"))
+}
+
 pub struct Watch {
     _cancel: UnixStream,
     active: Arc<AtomicBool>,
@@ -125,7 +129,16 @@ impl State {
         }
     }
     fn connect() -> Result<(Connection, wayland_client::EventQueue<Self>)> {
-        let conn = Connection::connect_to_env()?;
+        let conn = if std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && let Some(name) = display()
+        {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+            let socket = std::path::PathBuf::from(runtime).join(name);
+            ensure!(socket.is_absolute(), "缺少 Wayland 运行目录");
+            Connection::from_socket(UnixStream::connect(socket)?)?
+        } else {
+            Connection::connect_to_env()?
+        };
         let (globals, queue) = registry_queue_init::<Self>(&conn)?;
         let q = queue.handle();
         let seat: WlSeat = globals.bind(&q, 1..=1, ())?;
@@ -327,6 +340,9 @@ pub fn activate(
     request: super::instance::Request,
     cx: &mut gpui::App,
 ) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
     let Some(token) = request.token else {
         return;
     };

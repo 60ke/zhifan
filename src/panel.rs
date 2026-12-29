@@ -635,6 +635,29 @@ impl Panel {
             let _ = desktop.reposition(&dock::Dock::load(&p.model.read(cx).db), w.scale_factor());
         }
         #[cfg(target_os = "linux")]
+        if !history && !sway::available() {
+            // The compositor can finish initial placement after the first configure.
+            // A native Wayland output can also become known only after mapping.
+            cx.spawn_in(w, async move |weak, cx| {
+                Timer::after(Duration::from_millis(180)).await;
+                let _ = weak.update_in(cx, |p, w, cx| {
+                    if p.hidden {
+                        return;
+                    }
+                    let dock = dock::Dock::load(&p.model.read(cx).db);
+                    if let Some(desktop) = &p.desktop {
+                        let _ = desktop.reposition(&dock, w.scale_factor());
+                    } else if let Some(display) = w.display(cx) {
+                        let bounds = display.bounds().size;
+                        let [_, _, width, height] =
+                            dock.rect(bounds.width.into(), bounds.height.into());
+                        w.resize(size(px(width), px(height)));
+                    }
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_os = "linux")]
         if !history && sway::available() {
             cx.spawn_in(w, async move |weak, cx| {
                 for ms in [50, 150, 350, 600] {
@@ -3132,7 +3155,8 @@ impl Render for Panel {
                 }
             }));
         #[cfg(target_os = "linux")]
-        let unavailable = self.desktop.as_ref().is_some_and(|d| !d.shortcut_ready());
+        let unavailable = crate::wayland::display().is_none()
+            && self.desktop.as_ref().is_some_and(|d| !d.shortcut_ready());
         #[cfg(not(target_os = "linux"))]
         let unavailable = false;
         let msg: &str = if self.images.list_copy.is_some() {
@@ -3625,8 +3649,10 @@ impl Render for Panel {
         }
         let vertical = self.side || self.history;
         let size = w.viewport_size();
-        let height = f32::from(size.height);
-        let width = f32::from(size.width);
+        // The client-side window shadow sits outside the panel's content.
+        let padding = gpui_component::window_paddings(w);
+        let height = f32::from(size.height - padding.top - padding.bottom);
+        let width = f32::from(size.width - padding.left - padding.right);
         let compact = self.side || width < 880.;
         let narrow = width < 480.;
         let control =
@@ -3651,7 +3677,12 @@ impl Render for Panel {
         let card_h = if vertical {
             if single_line { 54. } else { 72. }
         } else {
-            (height - if compact { 94. } else { 60. }).max(115.)
+            let estimate = (height - if compact { 94. } else { 60. }).max(115.);
+            self.list_height
+                .map(f32::from)
+                .unwrap_or(estimate)
+                .min(estimate)
+                .max(1.)
         };
         self.step = if vertical {
             f64::from(card_h + 6.)
@@ -4152,6 +4183,11 @@ impl Render for Panel {
             );
         }
         if total == 0 {
+            let empty = self.searching.is_none()
+                && !self.starred
+                && self.criteria.restored.is_none()
+                && self.filter == Kind::All
+                && self.search.read(cx).value().is_empty();
             let tag_conflict = self.searching.is_none()
                 && self.filter == Kind::Untagged
                 && !self.criteria.tag_prefix().0.is_empty();
@@ -4163,6 +4199,14 @@ impl Render for Panel {
                         .flex_col()
                         .items_center()
                         .text_color(rgb(muted))
+                        .gap_2()
+                        .when(empty, |s| {
+                            s.child(div().text_color(rgb(ink)).child(if m.recording.active() {
+                                "复制文字或图片后，卡片会出现在这里"
+                            } else {
+                                "还没有剪贴记录"
+                            }))
+                        })
                         .child(if self.searching.is_some() {
                             "正在查找…"
                         } else if tag_conflict {
@@ -4175,6 +4219,25 @@ impl Render for Panel {
                             "没有匹配的记录"
                         } else {
                             "文本与 PNG 将明文保存在本机"
+                        })
+                        .when(empty && !m.recording.active(), |s| {
+                            s.child(
+                                line()
+                                    .child(
+                                        btn("开启记录", Record(RecordAction::Start))
+                                            .bg(rgb(accent))
+                                            .text_color(rgb(if theme == 0 {
+                                                0xffffff
+                                            } else {
+                                                0x111827
+                                            })),
+                                    )
+                                    .child(
+                                        btn("保存当前剪贴板", SaveClipboard)
+                                            .bg(rgb(card))
+                                            .text_color(rgb(ink)),
+                                    ),
+                            )
                         })
                         .when(tag_conflict, |s| {
                             s.child(
@@ -4198,10 +4261,11 @@ impl Render for Panel {
             .min_h_0()
             .overflow_hidden()
             .flex()
-            .when(vertical, |s| {
+            .when(vertical, |s| s.flex_col())
+            .map(|s| {
                 let panel = cx.weak_entity();
                 let previous = self.list_height;
-                s.flex_col().child(
+                s.child(
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, _, cx| {

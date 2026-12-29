@@ -10,6 +10,37 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+// KWin chooses the position of normal xdg_toplevels. Use XWayland for
+// geometry only, keeping clipboard capture on the native Wayland socket.
+pub fn select_panel_backend() -> Result<()> {
+    use std::{env, os::unix::process::CommandExt, process::Command};
+    let Some(display) = env::var_os("WAYLAND_DISPLAY").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let kde = env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("KDE"))
+        || env::var("KDE_FULL_SESSION").as_deref() == Ok("true");
+    if !kde
+        || env::var_os("SWAYSOCK").is_some()
+        || env::var_os("WAYLAND_SOCKET").is_some()
+        || env::var("ZHIFAN_BACKEND").as_deref() == Ok("wayland")
+        || env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
+        || x11rb::connect(None).is_err()
+    {
+        return Ok(());
+    }
+    // Re-exec before opening the history or starting any worker. Never
+    // mutate the process environment from a running GUI.
+    Err(Command::new(env::current_exe()?)
+        .args(env::args_os().skip(1))
+        .env("ZHIFAN_WAYLAND_DISPLAY", display)
+        .env_remove("WAYLAND_DISPLAY")
+        .exec()
+        .into())
+}
+
 const CONTROL_L: Keysym = 0xffe3;
 const V_KEYSYM: Keysym = b'v' as Keysym;
 
@@ -205,6 +236,21 @@ impl Desktop {
         if history {
             return None;
         }
+        // GPUI falls back to server decorations on non-composited X11.
+        // Explicitly opt this panel out even when no compositor is running.
+        if let Ok(cookie) = conn.intern_atom(false, b"_MOTIF_WM_HINTS")
+            && let Ok(atom) = cookie.reply()
+        {
+            let _ = conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    atom.atom,
+                    atom.atom,
+                    &[2, 0, 0, 0, 0],
+                )
+                .map(|cookie| cookie.check());
+        }
         conn.change_window_attributes(
             window,
             &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
@@ -225,6 +271,9 @@ impl Desktop {
             target: None,
             toggle_return: None,
         };
+        if crate::wayland::display().is_some() {
+            return Some(desktop);
+        }
         desktop.retry_shortcut();
         let conn = desktop.conn.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -257,7 +306,8 @@ impl Desktop {
     }
 
     pub fn retry_shortcut(&mut self) {
-        if !self.shortcut_ready()
+        if crate::wayland::display().is_none()
+            && !self.shortcut_ready()
             && let Err(e) = self.register(self.binding, || Ok(()))
         {
             eprintln!("{e}");
