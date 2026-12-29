@@ -1,16 +1,23 @@
-name: Native package checks
+name: Native package checks and releases
 
 on:
   workflow_dispatch:
     inputs:
+      rehearsal:
+        description: Verify all release assets without publishing (overrides universal)
+        type: boolean
+        default: false
       universal:
         description: Build only the universal Mac ZIP on Intel (self-test runs on Intel)
         type: boolean
         default: false
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - '.github/workflows/native.yml'
+      - 'packaging/deb*.sh'
+      - 'packaging/zhifan.desktop'
       - 'packaging/windows.ps1'
       - 'packaging/macos.sh'
       - 'crates/native/**'
@@ -27,15 +34,50 @@ permissions:
 
 concurrency:
   group: native-packages-${{ github.ref }}-${{ inputs.universal && 'universal' || 'native' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
+      version: ${{ steps.plan.outputs.version }}
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          REHEARSAL: ${{ inputs.rehearsal }}
+          UNIVERSAL: ${{ inputs.universal }}
+        run: |
+          set -euo pipefail
+          version=$(packaging/deb-version.sh release)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          full=false
+          platforms='["windows-2025","macos-15","ubuntu-24.04"]'
+          if [[ $GITHUB_REF_TYPE == tag || $REHEARSAL == true ]]; then
+            if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+              echo "::error::Expected v$version to match Cargo.toml"
+              exit 1
+            fi
+            full=true
+            platforms='["windows-2025","macos-15","macos-15-intel","ubuntu-24.04"]'
+          elif [[ $UNIVERSAL == true ]]; then
+            platforms='["macos-15-intel"]'
+          fi
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
   native:
+    needs: plan
     name: Package and self-test on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.universal && '["macos-15-intel"]' || '["windows-2025","macos-15"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -65,7 +107,14 @@ jobs:
           if (!$sdk) { throw "Missing x64 Windows SDK with fxc.exe and rc.exe" }
           $sdk.DirectoryName >> $env:GITHUB_PATH
           "GPUI_FXC_PATH=$($sdk.FullName)" >> $env:GITHUB_ENV
+      - name: Build and verify Debian package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libssl-dev libfontconfig1-dev libvulkan1 desktop-file-utils dpkg-dev
+          packaging/deb.sh release
       - name: Test native adapters
+        if: runner.os != 'Linux'
         run: cargo +stable test --release --locked -p zhifan-native
       - name: Build and verify Windows ZIP
         if: runner.os == 'Windows'
@@ -81,12 +130,14 @@ jobs:
           else
             ./packaging/macos.sh
           fi
-      - name: Stage only the verified ZIP and checksum
+      - name: Stage only the verified package and checksum
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
             package=target/zhifan-windows-x64.zip
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            package="target/zhifan_$(packaging/deb-version.sh release)_amd64.deb"
           else
             arch=arm64
             if [[ "$RUNNER_ARCH" == X64 ]]; then arch=universal; fi
@@ -97,7 +148,7 @@ jobs:
           mkdir verified
           cp "$package" "$package.sha256" verified/
           cd verified
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$RUNNER_OS" != macOS ]]; then
             sha256sum -c -- *.sha256
           else
             shasum -a 256 -c *.sha256
@@ -105,8 +156,70 @@ jobs:
       - name: Retain test package for seven days
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: zhifan-${{ matrix.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: zhifan-${{ matrix.os }}-${{ github.sha }}
+          overwrite: true
           path: verified/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  verify:
+    needs: [plan, native]
+    if: needs.plan.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: zhifan-*-${{ github.sha }}
+          path: assets
+          merge-multiple: true
+      - name: Verify exact release set and generate checksums
+        working-directory: assets
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          packages=(zhifan-windows-x64.zip zhifan-macos-arm64.zip zhifan-macos-universal.zip "zhifan_${VERSION}_amd64.deb")
+          diff -u <(printf '%s\n' "${packages[@]}" "${packages[@]/%/.sha256}" | sort) <(find . -mindepth 1 -printf '%P\n' | sort)
+          for file in "${packages[@]}"; do
+            test -s "$file"
+            diff -u <(sha256sum "$file") <(tr -d '\r' < "$file.sha256")
+          done
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: |
+            assets/*.zip
+            assets/*.deb
+            assets/SHA256SUMS.txt
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-assets
+          path: assets
+      - name: Publish all binaries together
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          tag_sha=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ $tag_sha == "$GITHUB_SHA" ]]
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "知返 $GITHUB_REF_NAME" \
+            --notes "Windows x64 未签名。macOS 提供 Apple Silicon 版和 Intel / Apple Silicon 通用版，均为临时签名，未公证。Linux 提供 Ubuntu 24.04 构建的 amd64 DEB。请使用 SHA256SUMS.txt 校验下载。" \
+            *.zip *.deb SHA256SUMS.txt
