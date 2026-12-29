@@ -3,6 +3,9 @@ use super::{Anchor, Panel};
 use gpui::{prelude::FluentBuilder, *};
 use std::{cell::Cell, rc::Rc};
 
+// The hit test and both ends of the painted rail share this inset.
+const INSET: f32 = 8.;
+
 struct Drag {
     bounds: Bounds<Pixels>,
     original: Option<Anchor>,
@@ -23,7 +26,7 @@ fn index(x: f32, width: f32, count: usize) -> Option<usize> {
         return None;
     }
     // Leave room for the thumb at both ends.
-    let fraction = ((x - 5.) / (width - 10.).max(1.)).clamp(0., 1.);
+    let fraction = ((x - INSET) / (width - 2. * INSET).max(1.)).clamp(0., 1.);
     Some((fraction as f64 * (count - 1) as f64).round() as usize)
 }
 
@@ -298,7 +301,12 @@ impl Panel {
         .on_mouse_up_out(MouseButton::Left, cx.listener(release))
     }
 
-    pub fn track(&self, width: f32, accent: u32, muted: u32, cx: &Context<Self>) -> Div {
+    pub fn track(&self, width: f32, theme: usize, cx: &Context<Self>) -> Div {
+        let (rail, tick, accent) = match theme {
+            1 => (0xb29bf69a, 0xd0bfffaa, 0xcb9bff),
+            2 => (0x43edbfb0, 0x46efbfbb, 0x45fac3),
+            _ => (0x91acd18c, 0x83a0c683, 0x1386ff),
+        };
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let rect = bounds.clone();
         let active = self.seek.dragging();
@@ -336,9 +344,9 @@ impl Panel {
                     |_, _, _| (),
                     move |b, _, w, _| {
                         rect.set(b);
-                        let left = b.left() + px(5.);
+                        let left = b.left() + px(INSET);
                         let y = b.top() + b.size.height / 2.;
-                        let span = b.size.width - px(10.);
+                        let span = b.size.width - px(2. * INSET);
                         let x = left + span * fraction.unwrap_or(0.);
                         let mut paint = |x, y, width, height, color, r| {
                             w.paint_quad(
@@ -346,29 +354,46 @@ impl Panel {
                                     .corner_radii(px(r)),
                             )
                         };
-                        paint(
-                            left,
-                            y - px(1.),
-                            span,
-                            px(2.),
-                            rgba((muted << 8) | 0x88),
-                            1.,
-                        );
-                        if fraction.is_some() {
-                            paint(left, y - px(1.), x - left, px(2.), rgb(accent), 1.);
+                        let intervals = (f32::from(span) / if theme == 2 { 9. } else { 19. })
+                            .round()
+                            .max(3.) as usize;
+                        for i in 0..=intervals {
+                            let at = left + span * (i as f32 / intervals as f32);
+                            let h = if i % 5 == 0 { 7. } else { 4. };
+                            paint(at, y - px(h / 2.), px(1.), px(h), rgba(tick), 0.);
                         }
-                        for i in 0..12 {
-                            let tick = left + span * (i as f32 / 11.);
-                            let color = if tick <= x && fraction.is_some() {
-                                accent
-                            } else {
-                                muted
+                        paint(left, y - px(1.), span, px(2.), rgba(rail), 1.);
+                        if fraction.is_none() {
+                            return;
+                        }
+                        if theme == 1 {
+                            paint(left, y - px(3.), x - left, px(6.), rgba(0xad74ff42), 3.);
+                        }
+                        paint(left, y - px(1.), x - left, px(2.), rgb(accent), 1.);
+                        if theme == 2 {
+                            let r = px(if active { 8. } else { 7. });
+                            let mut marker = PathBuilder::fill();
+                            marker.move_to(point(x - r, y - px(5.)));
+                            marker.line_to(point(x + r, y - px(5.)));
+                            marker.line_to(point(x, y + r));
+                            marker.line_to(point(x - r, y - px(5.)));
+                            if let Ok(path) = marker.build() {
+                                w.paint_path(path, rgb(accent));
+                            }
+                        } else {
+                            let r = if active { 7. } else { 6. };
+                            let mut dot = |r: f32, color| {
+                                paint(x - px(r), y - px(r), px(2. * r), px(2. * r), color, r)
                             };
-                            paint(tick - px(1.), y - px(3.), px(2.), px(6.), rgb(color), 1.);
-                        }
-                        if fraction.is_some() {
-                            let r = if active { 5. } else { 4. };
-                            paint(x - px(r), y - px(r), px(2. * r), px(2. * r), rgb(accent), r);
+                            if theme == 1 {
+                                for extra in [8., 5., 3.] {
+                                    dot(r + extra, rgba(0xad6dff32));
+                                }
+                                dot(r, rgb(0xffffff));
+                                dot(r - 1.5, rgb(accent));
+                            } else {
+                                dot(r, rgb(accent));
+                            }
                         }
                     },
                 )
@@ -423,7 +448,12 @@ mod tests {
         assert_eq!(index(85., 164., 1), Some(0));
         assert_eq!(index(0., 164., 0), None);
         assert_eq!(index(0., 0., 12), None);
-        let positions: Vec<_> = (5..=159)
+        for width in [64., 164., 352., 400., 480.] {
+            assert_eq!(index(8., width, 100001), Some(0));
+            assert_eq!(index(width / 2., width, 100001), Some(50000));
+            assert_eq!(index(width - 8., width, 100001), Some(100000));
+        }
+        let positions: Vec<_> = (8..=156)
             .map(|x| index(x as f32, 164., 100000).unwrap())
             .collect();
         assert!(positions.windows(2).all(|w| w[1] > w[0]));

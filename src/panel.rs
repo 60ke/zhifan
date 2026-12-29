@@ -3782,10 +3782,34 @@ impl Render for Panel {
                     }),
                 )
         };
+        // The wide dock dedicates about a fifth of the display to scrubbing.
+        // Reserve room for search and actions at smaller widths.
+        let rail_width = (width * 0.20 + 16.).min(width - 790.).clamp(120., 480.);
         let ruler = line()
-            .child(btn("↤", Jump(0)))
-            .child(self.track(164., accent, muted, cx))
-            .child(counter());
+            .flex_none()
+            .when(width >= 1280., |s| s.ml(px(12.)).gap(px(12.)))
+            .child(
+                btn("", Jump(0)).child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, w, _| {
+                            let middle = b.center();
+                            let mut arrow = PathBuilder::stroke(px(1.6));
+                            arrow.move_to(middle + point(px(8.), px(0.)));
+                            arrow.line_to(middle - point(px(8.), px(0.)));
+                            arrow.move_to(middle - point(px(1.), px(7.)));
+                            arrow.line_to(middle - point(px(8.), px(0.)));
+                            arrow.line_to(middle + point(px(-1.), px(7.)));
+                            if let Ok(path) = arrow.build() {
+                                w.paint_path(path, rgb(ink));
+                            }
+                        },
+                    )
+                    .size(px(20.)),
+                ),
+            )
+            .child(self.track(rail_width, theme, cx))
+            .child(counter().text_size(px(13.)));
         let mut types = TYPES;
         if narrow {
             types[0].0 = "不限";
@@ -4075,7 +4099,9 @@ impl Render for Panel {
         };
         let top = line()
             .justify_between()
-            .when(!narrow, |s| s.child(img(m.icon.clone()).size(px(28.))))
+            .when(!narrow && (compact || self.history), |s| {
+                s.child(img(m.icon.clone()).size(px(28.)))
+            })
             .when(!compact, |s| s.child(ruler).child(status()))
             .child(search)
             .when(!compact, |s| s.child(tabs()))
@@ -4112,7 +4138,7 @@ impl Render for Panel {
                             && !dock_undo
                             && !offer_restored
                             && track_width >= 64.,
-                        |s| s.child(self.track(track_width, accent, muted, cx)),
+                        |s| s.child(self.track(track_width, theme, cx)),
                     )
                     .child(status())
                     .when(
