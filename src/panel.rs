@@ -1,3 +1,4 @@
+mod calendar;
 mod merge;
 mod picker;
 mod pictures;
@@ -31,6 +32,7 @@ const TYPES: [(&str, Kind); 6] = [
 ];
 
 enum ListMenu {
+    Calendar(chrono::NaiveDate, f32),
     Types(usize),
     Tags {
         snapshot: zhifan::edit::TagSnapshot,
@@ -335,6 +337,8 @@ pub struct Panel {
     pending: Option<zhifan::cleanup::Plan>,
     images: pictures::Pictures,
     ids: Vec<i64>,
+    times: Vec<i64>,
+    recent_until: Option<(i64, Task<()>)>,
     origins: Arc<zhifan::search::Origins>,
     visible_origins: std::collections::HashMap<i64, String>,
     cards: std::collections::HashMap<i64, Clip>,
@@ -496,6 +500,9 @@ impl Panel {
         })
         .detach();
         cx.subscribe_in(&model, w, |p, _, _: &DayChanged, w, cx| {
+            if !p.hidden {
+                cx.notify();
+            }
             if p.criteria.rolling() {
                 // Do not retarget a queued copy to the new day's first row.
                 p.cancel_submit();
@@ -602,6 +609,8 @@ impl Panel {
             archiving: false,
             images: Default::default(),
             ids: vec![],
+            times: vec![],
+            recent_until: None,
             origins: Arc::default(),
             visible_origins: Default::default(),
             cards: Default::default(),
@@ -802,6 +811,8 @@ impl Panel {
             }
             // A quick Enter on wake must not copy a stale first row.
             self.ids = Vec::new();
+            self.times = Vec::new();
+            self.recent_until = None;
             if self.selection.ids.is_empty() {
                 self.origins = Arc::default();
             }
@@ -1189,6 +1200,7 @@ impl Panel {
         self.saved_anchor = None;
         self.location_missing = false;
         self.ids.clear();
+        self.times.clear();
         self.cards.clear();
         self.gesture = ScrollGesture::default();
         self.following_wheel = false;
@@ -1222,6 +1234,13 @@ impl Panel {
         self.cards.remove(&id);
         let index = self.row_index(id).unwrap_or_else(|| {
             self.ids.insert(0, id);
+            let created = self
+                .model
+                .read(cx)
+                .db
+                .created_at(id)
+                .unwrap_or_else(|_| chrono::Local::now().timestamp());
+            self.times.insert(0, created);
             0
         });
         self.jump(index);
@@ -1462,6 +1481,7 @@ impl Panel {
             self.seek.clear();
             self.selection.reset();
             self.ids.clear();
+            self.times.clear();
             self.cards.clear();
             self.preview = None;
             self.criteria = criteria.clone();
@@ -1493,7 +1513,12 @@ impl Panel {
             }
             let cancel = alive.clone();
             let result = cx
-                .background_spawn(async move { criteria.run_with_matcher(&path, cancel, history) })
+                .background_spawn(async move {
+                    let mut times = Vec::new();
+                    criteria
+                        .run_timed(&path, cancel, history, Some(&mut times))
+                        .map(|result| (result, times))
+                })
                 .await;
             let _ = weak.update_in(cx, |p, w, cx| {
                 if alive.strong_count() == 0 {
@@ -1510,7 +1535,7 @@ impl Panel {
                     p.preview_favorite = p.model.read(cx).db.is_favorite(*id).ok();
                 }
                 match result {
-                    Ok((ids, matcher, origins)) => {
+                    Ok(((ids, matcher, origins), times)) => {
                         p.matcher = matcher;
                         let previous_head = p.deferred_first.take();
                         let focus_id = p
@@ -1572,7 +1597,10 @@ impl Panel {
                                 && !submitted_selection
                                 && p.selection.mode == Mode::Off
                                 && p.saved_results.is_empty()
-                                && !matches!(p.list_menu, Some(ListMenu::Tags { .. }))
+                                && !matches!(
+                                    p.list_menu,
+                                    Some(ListMenu::Tags { .. } | ListMenu::Calendar(..))
+                                )
                                 && p.preview.is_none()
                                 && p.editing.is_none();
                             let located = ids.iter().position(|&i| i == id).filter(|_| !replaced);
@@ -1608,10 +1636,12 @@ impl Panel {
                         p.selection.reconcile(&ids);
                         p.origins = Arc::new(origins);
                         p.ids = ids;
+                        p.times = times;
                     }
                     Err(e) => {
                         p.selection.reset();
                         p.ids.clear();
+                        p.times.clear();
                         p.selected = 0;
                         if p.preview.take().is_some() {
                             p.location_missing = true;
@@ -1841,6 +1871,7 @@ impl Panel {
                     && let Some(index) = self.ids.iter().position(|&v| v == id)
                 {
                     self.ids.remove(index);
+                    self.times.remove(index);
                     if self.preview.as_ref().is_some_and(|v| v.0 == id) {
                         self.preview = None;
                     }
@@ -2528,6 +2559,7 @@ impl Render for Panel {
         if self.hidden {
             return div();
         }
+        let date = self.timeline_label(cx);
         let m = self.model.read(cx);
         let theme = m.theme();
         let (back, surface, edge, glow) = [
@@ -2599,6 +2631,12 @@ impl Render for Panel {
                 let key = e.keystroke.key.as_str();
                 let mods = &e.keystroke.modifiers;
                 let type_index = key.parse::<usize>().ok().filter(|i| *i < TYPES.len());
+                if let Some(ListMenu::Calendar(day, _)) = p.list_menu {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    p.calendar_key(day, key, e.is_held, cx);
+                    return;
+                }
                 if let Some(ListMenu::Tags { .. }) = p.list_menu {
                     w.prevent_default();
                     cx.stop_propagation();
@@ -2737,7 +2775,7 @@ impl Render for Panel {
                     }
                     return;
                 }
-                if p.seek.dragging() || p.seek.number.is_some() {
+                if p.seek.dragging() || p.seek.number.is_some() || p.list_menu.is_some() {
                     w.prevent_default();
                     cx.stop_propagation();
                     if p.seek.number.is_some()
@@ -3758,30 +3796,9 @@ impl Render for Panel {
                     .request(id, origin, Some(spec), &m.db_path, w, cx);
             }
         }
-        let position = if self.location_missing {
-            format!("–/{total}")
-        } else {
-            format!("{}/{}", (self.selected + 1).min(total), total)
-        };
         let root = self.seek_events(root, cx);
-        // Reserve enough width for the last position. Otherwise the strip
-        // slides under the pointer when the position gains a digit.
-        let digits = total.max(1).ilog10() as f32 + 1.;
-        let counter = || {
-            div()
-                .w(px(digits * if compact { 16. } else { 18. } + 7.))
-                .flex_none()
-                .cursor_pointer()
-                .child(position.clone())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|p, _, w, cx| {
-                        w.prevent_default();
-                        cx.stop_propagation();
-                        p.begin_number(w, cx);
-                    }),
-                )
-        };
+        let date_width = if narrow { 88. } else { 112. };
+        let date_button = || self.date_button(date.clone(), date_width, cx);
         // The wide dock dedicates about a fifth of the display to scrubbing.
         // Reserve room for search and actions at smaller widths.
         let rail_width = (width * 0.20 + 16.).min(width - 790.).clamp(120., 480.);
@@ -3809,7 +3826,7 @@ impl Render for Panel {
                 ),
             )
             .child(self.track(rail_width, theme, cx))
-            .child(counter().text_size(px(13.)));
+            .child(date_button().text_size(px(13.)));
         let mut types = TYPES;
         if narrow {
             types[0].0 = "不限";
@@ -3823,6 +3840,9 @@ impl Render for Panel {
                 .border_1()
                 .border_color(rgba(edge));
             let content = match menu {
+                ListMenu::Calendar(day, _) => {
+                    self.calendar(*day, bar.bg(rgb(card)), accent, muted, cx)
+                }
                 ListMenu::Types(index) => {
                     bar.children(types.into_iter().enumerate().map(|(i, (name, kind))| {
                         control(name, Filter(kind))
@@ -3927,8 +3947,14 @@ impl Render for Panel {
                 .occlude()
                 .flex()
                 .items_start()
-                .justify_center()
-                .pt(px(44.))
+                .map(|s| match menu {
+                    ListMenu::Calendar(_, x) => s
+                        .pl(px((x - 124.).clamp(0., (width - 252.).max(0.))))
+                        .pt(px(
+                            (height - 180.).clamp(0., if compact { 76. } else { 40. })
+                        )),
+                    _ => s.justify_center().pt(px(44.)),
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|p, _, w, cx| {
@@ -3979,29 +4005,22 @@ impl Render for Panel {
                     )
                 })
             })
-            .child(
-                if self.seek.dragging()
-                    && let Some(card) = self
-                        .ids
-                        .get(self.selected)
-                        .and_then(|id| self.cards.get(id))
-                {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .text_color(rgb(accent))
-                        .child(format!("{}   ·   松开定位，Esc 取消", card.time))
-                        .into_any_element()
-                } else {
-                    Input::new(&self.search)
-                        .appearance(false)
-                        .cleanable(true)
-                        .small()
-                        .into_any_element()
-                },
-            );
+            .child(if self.seek.dragging() {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(rgb(accent))
+                    .child("松开定位，Esc 取消")
+                    .into_any_element()
+            } else {
+                Input::new(&self.search)
+                    .appearance(false)
+                    .cleanable(true)
+                    .small()
+                    .into_any_element()
+            });
         let history_label = match (narrow, self.recoverable[1]) {
             (true, true) => "历史·草稿",
             (true, false) => "历史",
@@ -4112,7 +4131,7 @@ impl Render for Panel {
             root.child(top)
         };
         if compact {
-            // Budget for the longest counter, so dragging never moves the track.
+            // Budget for the longest date, so dragging never moves the track.
             let reserved = if narrow { 174. } else { 280. }
                 + if self.history {
                     -36.
@@ -4121,7 +4140,7 @@ impl Render for Panel {
                 } else {
                     0.
                 };
-            let track_width = (width - reserved - digits * 16.).min(164.);
+            let track_width = (width - reserved - date_width).min(164.);
             root = root.child(
                 line()
                     .child(tabs())
@@ -4146,7 +4165,7 @@ impl Render for Panel {
                             && self.saved_outside_filter().is_none()
                             && !dock_undo
                             && !offer_restored,
-                        |s| s.child(counter().text_size(px(12.))),
+                        |s| s.child(date_button().text_size(px(12.))),
                     ),
             )
         }
@@ -4312,7 +4331,7 @@ impl Render for Panel {
                 )
             })
             .on_scroll_wheel(cx.listener(move |p, e: &ScrollWheelEvent, _, cx| {
-                if p.seek.dragging() || p.seek.number.is_some() {
+                if p.seek.dragging() || p.seek.number.is_some() || p.list_menu.is_some() {
                     return;
                 }
                 let d = e.delta.pixel_delta(px(p.wheel_line));

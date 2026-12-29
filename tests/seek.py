@@ -1,7 +1,7 @@
 """Scrubbing and one-based positioning on an isolated 1920x1080 Xvfb."""
 import sqlite3
 import time
-from batch import X, click, d, key, run, xtest
+from batch import X, XK, click, d, key, run, xtest
 from reader import expect
 
 
@@ -85,7 +85,12 @@ def check(path):
     key("Return")
     expect("card 1")
     print("100k: numeric jump, drag beyond both ends, Esc and clipboard safety OK")
+    # Shift-click the date to open numeric positioning.
+    shift = d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+    xtest.fake_input(d, X.KeyPress, shift)
     click(dock, 498, 24)
+    xtest.fake_input(d, X.KeyRelease, shift)
+    d.sync()
     key("9")
     key("Return")
     expect("card 1")
@@ -144,7 +149,7 @@ def check(path):
     jump("1")
     key("Return")
     expect("marker card 17")
-    print("Counter click, filtered bounds and correction OK")
+    print("Shift-click date, filtered bounds and correction OK")
     jump("i1")  # ID 1 exists but is outside the current search
     key("Return")
     expect("marker card 17")

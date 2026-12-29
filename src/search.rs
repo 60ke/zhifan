@@ -37,7 +37,7 @@ impl Origins {
     #[cfg(test)]
     pub(crate) fn all(db: &Connection) -> Result<Self> {
         let mut origins = Self::default();
-        Search::default().scan(db, &Search::default().compile()?, Some(&mut origins))?;
+        Search::default().scan(db, &Search::default().compile()?, Some(&mut origins), None)?;
         Ok(origins)
     }
 }
@@ -105,12 +105,23 @@ impl Search {
         alive: Weak<()>,
         history: bool,
     ) -> Result<(Vec<i64>, Matcher, Origins)> {
+        self.run_timed(path, alive, history, None)
+    }
+
+    /// Collect timestamps in the same SQLite snapshot and order as the IDs.
+    pub fn run_timed(
+        &self,
+        path: &Path,
+        alive: Weak<()>,
+        history: bool,
+        times: Option<&mut Vec<i64>>,
+    ) -> Result<(Vec<i64>, Matcher, Origins)> {
         let conn = History::reader(path)?.0;
         conn.progress_handler(1000, Some(move || alive.strong_count() == 0));
         let matcher = self.compile()?;
         let mut origins = Origins::default();
         Ok((
-            self.scan(&conn, &matcher, history.then_some(&mut origins))?,
+            self.scan(&conn, &matcher, history.then_some(&mut origins), times)?,
             matcher,
             origins,
         ))
@@ -118,7 +129,7 @@ impl Search {
 
     #[cfg(test)]
     fn ids(&self, conn: &Connection) -> Result<Vec<i64>> {
-        self.scan(conn, &self.compile()?, None)
+        self.scan(conn, &self.compile()?, None, None)
     }
 
     fn scan(
@@ -126,11 +137,12 @@ impl Search {
         conn: &Connection,
         matcher: &Matcher,
         mut origins: Option<&mut Origins>,
+        mut times: Option<&mut Vec<i64>>,
     ) -> Result<Vec<i64>> {
         let mut sql = String::from(if origins.is_some() {
-            "SELECT id,a.origin FROM clips LEFT JOIN archive_ids a ON a.clip_id=clips.id WHERE 1"
+            "SELECT id,created,a.origin FROM clips LEFT JOIN archive_ids a ON a.clip_id=clips.id WHERE 1"
         } else {
-            "SELECT id FROM clips WHERE 1"
+            "SELECT id,created FROM clips WHERE 1"
         });
         // Match both parts: a deleted local ID may have since been reused.
         let mut params = Vec::new();
@@ -161,9 +173,12 @@ impl Search {
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
             let id = r.get(0)?;
+            if let Some(times) = times.as_deref_mut() {
+                times.push(r.get(1)?);
+            }
             if let Some(map) = origins.as_deref_mut() {
                 let start = map.keys.len();
-                map.keys.push_str(r.get_ref(1)?.as_str()?);
+                map.keys.push_str(r.get_ref(2)?.as_str()?);
                 map.offsets.insert(id, start..map.keys.len());
             }
             Ok(id)
@@ -460,6 +475,14 @@ impl Clip {
 }
 
 impl History {
+    pub fn created_at(&self, id: i64) -> Result<i64> {
+        Ok(self
+            .0
+            .query_row("SELECT created FROM clips WHERE id=?1", [id], |row| {
+                row.get(0)
+            })?)
+    }
+
     pub fn list(&self, q: &str, favorites: bool) -> Result<Vec<Clip>> {
         let search = Search {
             text: q.into(),
@@ -468,7 +491,7 @@ impl History {
         };
         let matcher = search.compile()?;
         search
-            .scan(&self.0, &matcher, None)?
+            .scan(&self.0, &matcher, None, None)?
             .into_iter()
             .map(|id| matcher.preview(self, id))
             .collect()

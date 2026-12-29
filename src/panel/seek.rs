@@ -71,7 +71,7 @@ impl Seek {
 }
 
 impl Panel {
-    fn center_on(&mut self, index: usize) {
+    pub(super) fn center_on(&mut self, index: usize) {
         if index >= self.ids.len() {
             return;
         }
